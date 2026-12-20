@@ -3,7 +3,7 @@
   "name": "Docs",
   "version": "0.1.1",
   "description": "Open Word files in Sqiril, edit them yourself, and watch the Copilot change paragraphs live, with Keep and Undo for each change.",
-  "about": "A document editor in Sqiril's window. The Copilot reads and changes the text of .docx files in the folders you choose, and you see its changes marked in the document with the old and new text, and Keep or Undo each one. Only the text it changes is touched: pictures, styles, headers, footers, comments and the formatting of every other word stay exactly as Word wrote them. It never sends a file anywhere and works only in the folders you gave it.",
+  "about": "A document editor in Sqiril's window. The Copilot reads and changes the text of .docx files in the folders you choose, and you see its changes marked in the document with the old and new text, and Keep or Undo each one. Only what it changes is touched: pictures, styles, headers, footers, comments and the formatting of every other word stay exactly as Word wrote them. You can format text, add tables, pictures, links and page numbers, and undo your own edits. It never sends a file anywhere and works only in the folders you gave it.",
   "author": "Sqiril",
   "homepage": "https://github.com/devaraj764/sqiril-docs",
   "license": "MIT",
@@ -68,6 +68,26 @@
       "name": "doc_keep",
       "does": "Accept one of the Copilot's changes so it stays",
       "changes": true
+    },
+    {
+      "name": "doc_history",
+      "does": "Tell the editor whether your last edit can be undone or redone",
+      "changes": false
+    },
+    {
+      "name": "doc_step_back",
+      "does": "Undo your own last edit in the editor",
+      "changes": true
+    },
+    {
+      "name": "doc_step_forward",
+      "does": "Redo an edit you undid in the editor",
+      "changes": true
+    },
+    {
+      "name": "doc_media",
+      "does": "Fetch one picture of a document so the editor can show it",
+      "changes": false
     }
   ]
 }

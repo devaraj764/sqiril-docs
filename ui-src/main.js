@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k of kids) e.append(k); return e; };
 const POLL_MS = 2000, SAVE_MS = 900;
 
-const state = { sqiril: null, file: null, mtime: 0, paras: [], base: new Map(), dirty: new Map(), saving: false, turns: [], busy: false, lastTurns: -1, sideOpen: false };
+const state = { header: null, footer: null, hf: { header: null, footer: null }, sqiril: null, file: null, mtime: 0, paras: [], base: new Map(), dirty: new Map(), saving: false, turns: [], busy: false, lastTurns: -1, sideOpen: false };
 let saveTimer, rich = null;
 
 const say = (text, bad = false) => { const s = $('status'); s.textContent = text; s.className = bad ? 'status bad' : 'status'; };
@@ -76,6 +76,34 @@ function paraStyle(fm, empty) {
   return css.join(';');
 }
 
+// ---- pictures: fetched one at a time from the app's tool and kept while the file is open (the key says when a picture's bytes changed) ----------------------
+const picCache = new Map();
+function loadPic(path, pic) {
+  const key = `${path}|${pic.rid}|${pic.key}`;
+  if (!picCache.has(key)) {
+    if (picCache.size > 40) picCache.delete(picCache.keys().next().value);
+    picCache.set(key, callJson('doc_media', { path, rid: pic.rid }).then((m) => (m.data ? `data:${m.mime};base64,${m.data}` : null), () => null));
+  }
+  return picCache.get(key);
+}
+function picEl(path, pic, k) {
+  const im = el('img', { className: 'pic', alt: pic.alt || 'Picture', draggable: false }); im.dataset.k = String(k);
+  im.style.cssText = `width:${pic.w}pt;max-width:100%;height:auto;aspect-ratio:${pic.w}/${pic.h}`;
+  loadPic(path, pic).then((src) => { if (src) im.src = src; else im.classList.add('missing'); });
+  return im;
+}
+
+/** The page's header or footer: its text, editable when it is only text (one with a table or picture is left to Word). {page} stands for the page number. */
+function hfEl(kind, h) {
+  const d = el('div', { className: `hf ${kind}` }); d.dataset.kind = kind;
+  d.dataset.hint = kind === 'header' ? 'Header: click to add text' : 'Footer: click to add text ({page} is the page number)';
+  d.textContent = h?.text ?? ''; if (!d.textContent) d.classList.add('empty');
+  if (h?.al && h.al !== 'left') d.style.textAlign = h.al;
+  if (h && !h.simple) { d.contentEditable = 'false'; d.title = 'This has a picture or a table in it: change it in Word.'; } else d.contentEditable = 'plaintext-only';
+  d.spellcheck = true;
+  return d;
+}
+
 function paragraphEl(p, marked) {
   const d = el('div', { className: `${kindClass(p)}${marked.has(p.i) ? ' hl' : ''}${p.text ? '' : ' empty'}` });
   d.dataset.i = String(p.i); d.dataset.hint = p.img ? 'Picture' : 'Type here';
@@ -83,7 +111,8 @@ function paragraphEl(p, marked) {
   else for (const r of p.runs) { let n = document.createTextNode(r.text); if (r.u) n = el('u', {}, n); if (r.i) n = el('i', {}, n); if (r.b) n = el('b', {}, n); d.append(n); }
   if (p.lbl !== undefined) { d.dataset.lbl = p.lbl; d.style.setProperty('--lh', `${p.fmt?.lh || 18}pt`); }
   if (p.pb) { d.classList.add('pb'); d.dataset.hint = 'Page break'; }
-  if (p.img && !p.text) { d.textContent = '[Picture]'; d.classList.add('img'); d.contentEditable = 'false'; d.classList.remove('empty'); }
+  if (p.pics?.length) { d.classList.add('hasPic'); d.prepend(...p.pics.map((pic, k) => picEl(state.file.path, pic, k))); }
+  if (p.img && !p.text) { if (!p.pics?.length) d.textContent = '[Picture]'; d.classList.add('img'); d.contentEditable = 'false'; d.classList.remove('empty'); }
   else if (p.pb && !p.text) { d.contentEditable = 'false'; d.classList.remove('empty'); }
   else d.contentEditable = 'plaintext-only';
   d.spellcheck = true;
@@ -111,7 +140,7 @@ function renderDoc(load, marked) {
   page.classList.toggle('fmt', !!load.page);
   if (load.page) { const px = (pt) => `${pt * 96 / 72}px`; page.style.width = px(load.page.w); page.style.minHeight = px(load.page.h); page.style.padding = `${px(load.page.mt)} ${px(load.page.mr)} ${px(load.page.mb)} ${px(load.page.ml)}`; page.dataset.w = String(load.page.w * 96 / 72); }
   else { for (const k of ['width', 'minHeight', 'padding', 'zoom']) page.style[k] = ''; delete page.dataset.w; }
-  page.replaceChildren(...nodes); fitPage();
+  page.replaceChildren(hfEl('header', load.header), ...nodes, hfEl('footer', load.footer)); fitPage();
   $('cut').textContent = load.cut ? 'This document is long: only its first part is shown here. What you type is still saved paragraph by paragraph.' : '';
   $('cut').hidden = !load.cut;
 }
@@ -147,13 +176,13 @@ async function loadFile(path, { keepPlace = true } = {}) {
   const { turns } = await callJson('doc_changes', { path });
   const book = $('book'), top = book.scrollTop, active = keepPlace ? document.activeElement?.closest?.('.para') : null;
   const at = active ? { i: Number(active.dataset.i), offset: caret(active)?.start ?? 0 } : null;
-  state.turns = turns; state.mtime = load.mtimeMs; state.file = { path: load.path, name: load.name }; state.paras = load.paragraphs;
+  state.turns = turns; state.mtime = load.mtimeMs; state.file = { path: load.path, name: load.name }; state.paras = load.paragraphs; state.header = load.header ?? null; state.footer = load.footer ?? null; state.hf = { header: null, footer: null }; state.page = load.page ?? null;
   state.base = new Map(load.paragraphs.map((p) => [p.i, p.text])); state.dirty.clear();
   const marked = new Set(turns.flatMap((t) => t.changes.filter((c) => c.type !== 'removed').map((c) => c.i)));
   renderDoc(load, marked); rich?.mark(); rich?.refresh();
   book.scrollTop = top;
   if (at && paraEl(at.i)) focusAt(at.i, at.offset);
-  renderChanges();
+  renderChanges(); refreshHistory();
 }
 
 async function openFile(path, shownName) {
@@ -163,7 +192,14 @@ async function openFile(path, shownName) {
 }
 
 // ---- your edits: typed in a paragraph, saved a moment after you stop ---------------------------------------------------------------------------
+const hfPending = () => state.hf.header !== null || state.hf.footer !== null;
+function onHf(h) {
+  const kind = h.dataset.kind, text = h.textContent.replace(/\n+$/, ''), saved = state[kind]?.text ?? '';
+  h.classList.toggle('empty', !text); state.hf[kind] = text === saved ? null : text;
+  const busy = hfPending() || state.dirty.size; say(busy ? 'Editing…' : 'Saved'); clearTimeout(saveTimer); if (busy) saveTimer = setTimeout(save, SAVE_MS);
+}
 function onInput(e) {
+  const h = e.target.closest?.('.hf'); if (h) { onHf(h); return; }
   const d = e.target.closest?.('.para'); if (!d) return;
   const i = Number(d.dataset.i), text = textOf(d), base = state.base.get(i) ?? '';
   d.classList.toggle('empty', !text); d.classList.remove('hl');
@@ -174,14 +210,16 @@ function onInput(e) {
 /** Send edits (your typing waiting to be saved, plus any structure change like a new paragraph) and show the file as it is after. */
 async function send(extra = [], { reload = false } = {}) {
   const pending = [...state.dirty.values()].filter((d) => !extra.some((x) => x.paragraph === d.paragraph && x.op === 'set'));
-  const edits = [...pending, ...extra];
+  const hfOps = ['header', 'footer'].filter((k) => state.hf[k] !== null && !extra.some((x) => x.op === k)).map((k) => ({ op: k, text: state.hf[k] }));
+  const edits = [...pending, ...extra, ...hfOps];
   if (!edits.length) return true;
   state.saving = true; say('Saving…');
   try {
     for (let i = 0; i < edits.length; i += 300) await call('doc_save_edits', { path: state.file.path, edits: edits.slice(i, i + 300) });
     for (const d of pending) { state.base.set(d.paragraph, d.text); if (state.dirty.get(d.paragraph)?.text === d.text) state.dirty.delete(d.paragraph); }
+    for (const o of hfOps) { state[o.op] = { al: 'left', ...(state[o.op] || {}), exists: true, simple: true, text: o.text }; if (state.hf[o.op] === o.text) state.hf[o.op] = null; }
     state.mtime = (await callJson('doc_version', { path: state.file.path })).mtimeMs;
-    say('Saved');
+    say('Saved'); if (!reload) refreshHistory();
     if (reload) await loadFile(state.file.path);
     return true;
   } catch (e) {
@@ -189,9 +227,9 @@ async function send(extra = [], { reload = false } = {}) {
     say(/changed since/.test(text) ? 'The document changed under you: showing it as it is now.' : `Not saved: ${text}`, true);
     if (/changed since/.test(text)) { state.dirty.clear(); try { await loadFile(state.file.path); } catch { /* shown above */ } }
     return false;
-  } finally { state.saving = false; if (state.dirty.size) { clearTimeout(saveTimer); saveTimer = setTimeout(save, 3000); } }
+  } finally { state.saving = false; if (state.dirty.size || hfPending()) { clearTimeout(saveTimer); saveTimer = setTimeout(save, 3000); } }
 }
-const save = () => (state.saving || !state.file || !state.dirty.size ? undefined : send());
+const save = () => (state.saving || !state.file || !(state.dirty.size || hfPending()) ? undefined : send());
 
 /** Enter splits the paragraph at the caret (the second half becomes a new paragraph like it); Backspace at the start joins it to the one before. */
 async function onKey(e) {
@@ -226,7 +264,7 @@ const stopWatching = () => { clearInterval(poll); poll = null; };
 function startWatching() {
   stopWatching();
   poll = setInterval(async () => {
-    if (document.hidden || !state.file || state.saving || state.dirty.size || state.busy) return;
+    if (document.hidden || !state.file || state.saving || state.dirty.size || hfPending() || state.busy) return;
     try {
       const v = await callJson('doc_version', { path: state.file.path });
       if (v.mtimeMs === state.mtime) return;
@@ -234,6 +272,20 @@ function startWatching() {
       await loadFile(state.file.path); say('Updated');
     } catch (e) { say(String(e.message || e), true); } finally { state.busy = false; }
   }, POLL_MS);
+}
+
+// ---- undo and redo of your own edits (the Copilot's changes have their own Keep and Undo) ---------------------------------------------------------
+async function refreshHistory() {
+  if (!state.file) return;
+  try { rich?.history(await callJson('doc_history', { path: state.file.path })); } catch { /* the buttons stay as they were */ }
+}
+async function step(tool) {
+  if (state.busy || state.saving || !state.file) return;
+  clearTimeout(saveTimer);
+  try {
+    if ((state.dirty.size || hfPending()) && !(await send())) return;
+    state.busy = true; await call(tool, { path: state.file.path }); await loadFile(state.file.path); say(tool === 'doc_step_back' ? 'Undone' : 'Redone');
+  } catch (e) { say(String(e.message || e), true); refreshHistory(); } finally { state.busy = false; }
 }
 
 /** The Copilot's changes panel is out of the way until there is something to decide, and the button in the bar opens and closes it. */
@@ -281,14 +333,14 @@ async function main() {
   document.documentElement.classList.toggle('dark', state.sqiril.dark);
   const page = $('page');
   page.addEventListener('input', onInput); page.addEventListener('keydown', onKey); page.addEventListener('focusin', onFocus);
-  rich = setupRich({ state, $, el, send, say, paraEl, focusAt });
+  rich = setupRich({ state, $, el, send, say, paraEl, focusAt, step });
   window.addEventListener('resize', fitPage);
   $('back').onclick = async () => { clearTimeout(saveTimer); await save(); showList(); };
   $('changesBtn').onclick = () => { state.sideOpen = !state.sideOpen; syncSide(); };
   $('search').oninput = (e) => { ex.q = e.target.value; paintList(); };
   $('search').onkeydown = (e) => { if (e.key === 'Enter') { const first = select(ex.files, ex)[0]; if (first) openFile(first.path, cleanName(first)); } else if (e.key === 'Escape' && ex.q) { ex.q = ''; e.target.value = ''; paintList(); } };
   $('sort').onchange = (e) => { ex.sort = e.target.value; paintList(); };
-  window.addEventListener('beforeunload', () => { if (state.dirty.size) save(); });
+  window.addEventListener('beforeunload', () => { if (state.dirty.size || hfPending()) save(); });
   if (new URLSearchParams(location.search).has('test')) window.__docs = { state, save, loadFile, openFile, focusAt, get rich() { return rich; } };
   // Opened from Sqiril's Files page with a file: open that one straight away; otherwise show the list.
   if (state.sqiril.file) { await openFile(state.sqiril.file.path, state.sqiril.file.name); return; }

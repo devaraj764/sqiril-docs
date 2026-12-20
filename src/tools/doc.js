@@ -5,8 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { allowed, changes, input, resolveInside } from '../sdk/index.js';
 import { diff, edit, model } from '../office/docx.js';
+import * as history from '../office/history.js';
+import { unzip } from '../office/extract.js';
+import { MIME, mediaOf } from '../office/images.js';
 
-const DOCX = /\.docx$/i;
+const DOCX = /\.docx$/i, PICTURE = /\.(png|jpe?g|gif)$/i;
 const SKIP = new Set(['node_modules', '.git', 'Sqiril undo', 'Deleted by Sqiril']);
 const LIST_MAX = 200, WALK_MAX = 20000, DEPTH = 5, LOAD_MAX = 1_900_000, READ_MAX = 18_000, EDITS_MAX = 300, TURNS_SHOWN = 5, SHOWN_CHANGES = 120;
 const prop = { type: 'string', description: 'The full path of the .docx file.' };
@@ -21,12 +24,14 @@ function open(p) {
 /** Apply edits to the file and save the result as one undoable change. */
 function apply(p, edits, source, label) {
   const { f, buf } = open(p);
+  if (Array.isArray(edits)) edits = edits.map((e) => (e && e.op === 'image' && typeof e.path === 'string' ? { ...e, bytes: fs.readFileSync(input(e.path, PICTURE, 'picture file')), path: undefined } : e));
   if (!Array.isArray(edits) || !edits.length) throw new Error('Give the edits as a list, like { "op": "set", "paragraph": 3, "text": "..." }.');
   if (edits.length > EDITS_MAX) throw new Error(`At most ${EDITS_MAX} edits in one go.`);
   const r = edit(buf, edits);
   const notes = r.notes.length ? ` Not done: ${r.notes.join(' ')}` : '';
   if (!r.buf) return `Nothing was changed.${notes || ' The text was already like that.'}`;
   const saved = changes.saveFile(f, r.buf, { source, label });
+  if (source === 'you') { try { history.record(f, buf, r.buf); } catch { /* the edit is saved; only its undo is lost */ } } // your own edits can be stepped back in the editor
   return `Done in ${path.basename(f)}: ${r.done.join('; ')}.${notes} This is change ${saved.turn}: say so if the person wants it undone.`;
 }
 
@@ -63,9 +68,9 @@ export default [
     inputSchema: { type: 'object', properties: { path: prop }, required: ['path'] },
     run: async ({ path: p }) => {
       const f = input(p, DOCX, 'Word (.docx) file'), m = model(fs.readFileSync(f), { format: true }), st = fs.statSync(f);
-      let json = JSON.stringify({ path: f, name: path.basename(f), mtimeMs: st.mtimeMs, size: st.size, styles: m.styles, page: m.page, cut: m.cut, paragraphs: m.paragraphs });
+      let json = JSON.stringify({ path: f, name: path.basename(f), mtimeMs: st.mtimeMs, size: st.size, styles: m.styles, page: m.page, header: m.header, footer: m.footer, cut: m.cut, paragraphs: m.paragraphs });
       if (json.length > LOAD_MAX) { // show the start of a very long document, and say so
-        let keep = m.paragraphs.length; while (keep > 1 && json.length > LOAD_MAX) { keep = Math.floor(keep * 0.8); json = JSON.stringify({ path: f, name: path.basename(f), mtimeMs: st.mtimeMs, size: st.size, styles: m.styles, cut: true, paragraphs: m.paragraphs.slice(0, keep) }); }
+        let keep = m.paragraphs.length; while (keep > 1 && json.length > LOAD_MAX) { keep = Math.floor(keep * 0.8); json = JSON.stringify({ path: f, name: path.basename(f), mtimeMs: st.mtimeMs, size: st.size, styles: m.styles, page: m.page, header: m.header, footer: m.footer, cut: true, paragraphs: m.paragraphs.slice(0, keep) }); }
       }
       return json;
     },
@@ -93,10 +98,10 @@ export default [
   },
   {
     name: 'doc_apply', destructive: true,
-    description: 'Change a Word document you may edit, in place; formatting you do not touch stays as it was, and the change can be undone. edits is a list; every paragraph number is the one from doc_read as it was before this call. Each edit has an "op". Text: "set" (paragraph, text: the new text of the paragraph), "replace" (find, replace, optional paragraph, all, matchCase), "insert" (after or before: a paragraph number, text, optional style), "delete" (paragraph), "style" (paragraph, style: normal, title, heading1 to heading4). Look: "format" (paragraph; the words by find, or from and to as character positions in the paragraph, else all of it; set: any of b, i, u, st, caps, sc true or false, va "sup" | "sub" | null, ff a font name, sz points, c and hl colours like "#1c033c" or null for none; or clear: true), "paragraph" (paragraph; set: al left | center | right | justify, sb and sa points of space before and after, ln line spacing as a multiple like 1.15, il, ir, fl indents in points, fl negative for hanging; or indent 1 or -1), "list" (paragraph, type: bullet, number or none; numbered items in a row continue one list), "link" (paragraph, find or from and to, url starting with http://, https:// or mailto:, or "" to take it away). Structure: "pagebreak", "hr" (a horizontal line) and "table" (rows, cols) each with after or before a paragraph number; "tablerow" (paragraph in the table, where above | below | delete), "tablecol" (where left | right | delete) and "tabledelete" must be sent alone in their call. Edit with replace or set rather than rewriting whole paragraphs, so bold and other formatting inside stay; to change how words look use format, which leaves the text alone.',
+    description: 'Change a Word document you may edit, in place; formatting you do not touch stays as it was, and the change can be undone. edits is a list; every paragraph number is the one from doc_read as it was before this call. Each edit has an "op". Text: "set" (paragraph, text: the new text of the paragraph), "replace" (find, replace, optional paragraph, all, matchCase), "insert" (after or before: a paragraph number, text, optional style), "delete" (paragraph), "style" (paragraph, style: normal, title, heading1 to heading4). Look: "format" (paragraph; the words by find, or from and to as character positions in the paragraph, else all of it; set: any of b, i, u, st, caps, sc true or false, va "sup" | "sub" | null, ff a font name, sz points, c and hl colours like "#1c033c" or null for none; or clear: true), "paragraph" (paragraph; set: al left | center | right | justify, sb and sa points of space before and after, ln line spacing as a multiple like 1.15, il, ir, fl indents in points, fl negative for hanging; or indent 1 or -1), "list" (paragraph, type: bullet, number or none; numbered items in a row continue one list), "link" (paragraph, find or from and to, url starting with http://, https:// or mailto:, or "" to take it away). Pictures: "image" (after or before a paragraph number, path of a PNG, JPEG or GIF file you may read, optional width in points and alt text; it is placed in its own paragraph), "imagesize" (paragraph, width in points; the shape stays) and, to remove a picture, "delete" with picture: true. Page: "header" and "footer" (text: what shows at the top or bottom of every page, a new line makes another line; {page} is the page number and {pages} the page count, so "Page {page} of {pages}"; optional al); a header or footer with a table or picture is left alone. Structure: "pagebreak", "hr" (a horizontal line) and "table" (rows, cols) each with after or before a paragraph number; "tablerow" (paragraph in the table, where above | below | delete), "tablecol" (where left | right | delete) and "tabledelete" must be sent alone in their call. Edit with replace or set rather than rewriting whole paragraphs, so bold and other formatting inside stay; to change how words look use format, which leaves the text alone.',
     inputSchema: {
       type: 'object',
-      properties: { path: prop, edits: { type: 'array', items: { type: 'object', properties: { op: { type: 'string', enum: ['set', 'replace', 'insert', 'delete', 'style', 'format', 'paragraph', 'list', 'link', 'pagebreak', 'hr', 'table', 'tablerow', 'tablecol', 'tabledelete'] }, paragraph: { type: 'integer' }, after: { type: 'integer' }, before: { type: 'integer' }, text: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' }, all: { type: 'boolean' }, matchCase: { type: 'boolean' }, style: { type: 'string' }, from: { type: 'integer' }, to: { type: 'integer' }, set: { type: 'object' }, clear: { type: 'boolean' }, indent: { type: 'integer' }, type: { type: 'string' }, url: { type: 'string' }, where: { type: 'string' }, rows: { type: 'integer' }, cols: { type: 'integer' } }, required: ['op'] } }, label: { type: 'string', description: 'A few words on what this change does, shown to the person.' } },
+      properties: { path: prop, edits: { type: 'array', items: { type: 'object', properties: { op: { type: 'string', enum: ['set', 'replace', 'insert', 'delete', 'style', 'format', 'paragraph', 'list', 'link', 'pagebreak', 'hr', 'table', 'image', 'imagesize', 'header', 'footer', 'tablerow', 'tablecol', 'tabledelete'] }, paragraph: { type: 'integer' }, after: { type: 'integer' }, before: { type: 'integer' }, text: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' }, all: { type: 'boolean' }, matchCase: { type: 'boolean' }, style: { type: 'string' }, from: { type: 'integer' }, to: { type: 'integer' }, set: { type: 'object' }, clear: { type: 'boolean' }, indent: { type: 'integer' }, type: { type: 'string' }, url: { type: 'string' }, where: { type: 'string' }, rows: { type: 'integer' }, cols: { type: 'integer' }, path: { type: 'string', description: 'For "image": the full path of a PNG, JPEG or GIF file.' }, width: { type: 'number' }, alt: { type: 'string' }, index: { type: 'integer' }, picture: { type: 'boolean' }, al: { type: 'string', description: 'For header and footer: left, center, right or justify.' } }, required: ['op'] } }, label: { type: 'string', description: 'A few words on what this change does, shown to the person.' } },
       required: ['path', 'edits'],
     },
     run: async ({ path: p, edits, label }) => apply(p, edits, 'copilot', label),
@@ -106,6 +111,39 @@ export default [
     description: 'For the Docs screen: save what the person typed in the editor (same edits as doc_apply, and "expect" on a set to refuse a paragraph that changed). The Copilot should use doc_apply.',
     inputSchema: { type: 'object', properties: { path: prop, edits: { type: 'array', items: { type: 'object' } } }, required: ['path', 'edits'] },
     run: async ({ path: p, edits }) => apply(p, edits, 'you', 'your edits'),
+  },
+  {
+    name: 'doc_media', readOnly: true,
+    description: 'For the Docs screen: one picture of a document as JSON { mime, data } (data is base64), so the editor can show it. rid is the picture\'s id from doc_load.',
+    inputSchema: { type: 'object', properties: { path: prop, rid: { type: 'string' } }, required: ['path', 'rid'] },
+    run: async ({ path: p, rid }) => {
+      const buf = fs.readFileSync(input(p, DOCX, 'Word (.docx) file'));
+      const rels = unzip(buf, (n) => n === 'word/_rels/document.xml.rels')['word/_rels/document.xml.rels']?.toString('utf8');
+      const target = mediaOf(rels, {})[String(rid)]?.target; if (!target) return JSON.stringify({ missing: true });
+      const ext = /\.([a-z0-9]+)$/i.exec(target)?.[1]?.toLowerCase(), mime = MIME[ext || ''];
+      if (!mime) return JSON.stringify({ unsupported: ext || 'unknown' });
+      const data = unzip(buf, (n) => n === target)[target]; if (!data) return JSON.stringify({ missing: true });
+      if (data.length > 4 * 1024 * 1024) return JSON.stringify({ tooBig: data.length });
+      return JSON.stringify({ mime, data: data.toString('base64') });
+    },
+  },
+  {
+    name: 'doc_history', readOnly: true,
+    description: 'For the Docs screen: whether the editor can undo or redo your own last edit, as JSON { canUndo, canRedo }.',
+    inputSchema: { type: 'object', properties: { path: prop }, required: ['path'] },
+    run: async ({ path: p }) => JSON.stringify(history.state(input(p, DOCX, 'Word (.docx) file'))),
+  },
+  {
+    name: 'doc_step_back', destructive: true,
+    description: 'For the Docs screen: undo your own last edit in the editor (typing, formatting, an insertion). It refuses if the file was changed by something else since. The Copilot\'s changes are undone with doc_undo.',
+    inputSchema: { type: 'object', properties: { path: prop }, required: ['path'] },
+    run: async ({ path: p }) => history.undo(input(p, DOCX, 'Word (.docx) file')),
+  },
+  {
+    name: 'doc_step_forward', destructive: true,
+    description: 'For the Docs screen: redo what doc_step_back undid, if nothing was edited since.',
+    inputSchema: { type: 'object', properties: { path: prop }, required: ['path'] },
+    run: async ({ path: p }) => history.redo(input(p, DOCX, 'Word (.docx) file')),
   },
   {
     name: 'doc_changes', readOnly: true,

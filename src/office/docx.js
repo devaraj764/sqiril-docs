@@ -13,6 +13,8 @@ import { numberingSheet, pageOf, paraFormat, runFormat, styleSheet } from './for
 import { checkPara, checkRun, clearText, formatText, indentStep, setParagraph } from './rich.js';
 import { linkTargets, setLink, setList } from './lists.js';
 import { changeTable, tableXml, textWidth } from './tables.js';
+import { insertPicture, mediaOf, picsOf, resizePicture } from './images.js';
+import { addRefs, readHeadFoot, writeHeadFoot } from './headfoot.js';
 
 const PART = 'word/document.xml';
 const MAX_PARAGRAPHS = 20000;
@@ -123,7 +125,7 @@ function describe(xml, p, sheet) {
   o.look = fingerprint(`${PPR.exec(px)?.[0] || ''}\u0001${runs.map((r) => `${r.rpr}@${r.link?.id || ''}`).filter((v, n, all) => n === 0 || v !== all[n - 1]).join('\u0002')}`);
   if (k.level) o.lvl = k.level;
   if (p.tbl) o.tbl = p.tbl;
-  if (/<w:drawing|<w:pict/.test(masked(px))) o.img = true;
+  if (/<w:drawing|<w:pict/.test(masked(px))) { o.img = true; if (sheet) { const pics = picsOf(masked(px), sheet.media); if (pics.length) o.pics = pics; } }
   return o;
 }
 
@@ -141,8 +143,8 @@ export function model(buf, { format = false } = {}) {
   const { all, xml } = open(buf);
   const ps = paragraphs(xml);
   const ids = all['word/styles.xml'] ? [...all['word/styles.xml'].toString('utf8').matchAll(/<w:style\s[^>]*w:styleId="([^"]*)"/g)].map((m) => m[1]) : [];
-  const sheet = format ? Object.assign(styleSheet(all['word/styles.xml']?.toString('utf8')), { numbering: numberingSheet(all['word/numbering.xml']?.toString('utf8')), links: linkTargets(all['word/_rels/document.xml.rels']?.toString('utf8')) }) : null;
-  return { paragraphs: ps.map((p) => describe(xml, p, sheet)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS, ...(format ? { page: pageOf(xml) } : {}) };
+  const sheet = format ? Object.assign(styleSheet(all['word/styles.xml']?.toString('utf8')), { numbering: numberingSheet(all['word/numbering.xml']?.toString('utf8')), links: linkTargets(all['word/_rels/document.xml.rels']?.toString('utf8')), media: mediaOf(all['word/_rels/document.xml.rels']?.toString('utf8'), all) }) : null;
+  return { paragraphs: ps.map((p) => describe(xml, p, sheet)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS, ...(format ? { page: pageOf(xml), header: readHeadFoot(all, xml, 'header'), footer: readHeadFoot(all, xml, 'footer') } : {}) };
 }
 
 /* ---------- changing one paragraph's text ---------- */
@@ -239,8 +241,9 @@ export function edit(buf, edits) {
     return id;
   };
   const textOf = (s) => atoms(s).map((x) => x.text).join('');
-  const ctx = { get: (n) => all[n]?.toString('utf8'), set: (n, v) => { if (!(n in all)) names.push(n); all[n] = Buffer.from(v, 'utf8'); }, needR: false };
+  const ctx = { get: (n) => all[n]?.toString('utf8'), set: (n, v) => { if (!(n in all)) names.push(n); all[n] = Buffer.from(v, 'utf8'); }, put: (n, b) => { if (!(n in all)) names.push(n); all[n] = b; }, names: () => names, needR: false };
   const list = Array.isArray(edits) ? edits : [];
+  const usedHF = new Set(), refs = []; // header and footer edits: one of each per call; new parts need a reference in the last section
   // a row, a column or a whole table changes the XML between paragraphs, so it is done on its own (the numbers in one call mean the paragraphs as they were)
   const whole = list.find((e) => e && ['tablerow', 'tablecol', 'tabledelete'].includes(e.op));
   if (whole) {
@@ -298,7 +301,7 @@ export function edit(buf, edits) {
       const n = at(e, 'paragraph'); if (n < 0) continue;
       if (ps[n].tbl) { notes.push(`Paragraph ${n} is in a table: set its text to "" instead.`); continue; }
       if (/<w:sectPr/.test(masked(px[n]))) { notes.push(`Paragraph ${n} holds a section break: set its text to "" instead.`); continue; }
-      if (/<w:drawing|<w:pict/.test(masked(px[n]))) { notes.push(`Paragraph ${n} has a picture in it, so it was not deleted.`); continue; }
+      if (/<w:drawing|<w:pict/.test(masked(px[n])) && e.picture !== true) { notes.push(`Paragraph ${n} has a picture in it, so it was not deleted (to delete the picture too, send picture: true).`); continue; }
       dead.add(n); done.push(`deleted paragraph ${n}`);
     } else if (e.op === 'style') {
       const n = at(e, 'paragraph'); if (n < 0) continue;
@@ -339,7 +342,28 @@ export function edit(buf, edits) {
       }
       const map = key === 'after' ? after : before; map.set(n, [...(map.get(n) || []), block]);
       done.push(`${e.op === 'hr' ? 'horizontal line' : e.op === 'pagebreak' ? 'page break' : `${e.rows} by ${e.cols} table`} ${key} ${n}`);
-    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, tablerow, tablecol or tabledelete.`);
+    } else if (e.op === 'image') {
+      const key = Number.isInteger(e.after) ? 'after' : 'before', n = at(e, key); if (n < 0) continue;
+      if (ps[n].tbl) { notes.push(`Paragraph ${n} is in a table: a picture goes between paragraphs, not inside a cell.`); continue; }
+      const bytes = Buffer.isBuffer(e.bytes) ? e.bytes : typeof e.data === 'string' ? Buffer.from(e.data, 'base64') : null;
+      if (!bytes) { notes.push('A picture needs its file: "path" (a PNG, JPEG or GIF in an allowed folder).'); continue; }
+      const r = insertPicture(ctx, xml, bytes, { width: e.width, alt: typeof e.alt === 'string' ? e.alt : '', name: typeof e.name === 'string' && e.name ? e.name.replace(/\.[a-z0-9]+$/i, '') : 'Picture', textPt: textWidth(xml) / 20 });
+      if (typeof r === 'string') { notes.push(r); continue; }
+      const map = key === 'after' ? after : before; map.set(n, [...(map.get(n) || []), r.xml]); done.push(`picture ${key} ${n}`);
+    } else if (e.op === 'imagesize') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      if (!(Number.isFinite(e.width) && e.width > 0)) { notes.push('A picture size needs width in points (a number above 0).'); continue; }
+      const next = resizePicture(px[n], Number.isInteger(e.index) ? e.index : 0, e.width, textWidth(xml) / 20);
+      if (next === null) { notes.push(`Paragraph ${n} has no picture${Number.isInteger(e.index) ? ` number ${e.index}` : ''}.`); continue; }
+      if (next !== px[n]) { px[n] = next; done.push(`paragraph ${n} picture size`); }
+    } else if (e.op === 'header' || e.op === 'footer') {
+      if (typeof e.text !== 'string') { notes.push(`A ${e.op} needs text (use {page} for the page number and {pages} for the page count).`); continue; }
+      if (e.al !== undefined && !['left', 'center', 'right', 'justify'].includes(e.al)) { notes.push('"al" must be left, center, right or justify.'); continue; }
+      if (usedHF.has(e.op)) { notes.push(`Only one ${e.op} edit in a call.`); continue; }
+      const r = writeHeadFoot(ctx, all, xml, e.op, e.text, e.al);
+      if (r.note) { notes.push(r.note); continue; }
+      usedHF.add(e.op); if (r.ref) refs.push(r.ref); done.push(`${e.op} text`);
+    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, header, footer, tablerow, tablecol or tabledelete.`);
   }
   if (!done.length) return { buf: null, done, notes };
   // put the document back together from the original pieces: what lies between the paragraphs is copied as it was
@@ -351,6 +375,7 @@ export function edit(buf, edits) {
     cursor = p.end;
   }
   out += xml.slice(cursor);
+  out = addRefs(out, refs);
   if (ctx.needR && !/<w:document\b[^>]*\sxmlns:r=/.test(out)) out = out.replace(/<w:document\b/, '<w:document xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"');
   all[PART] = Buffer.from(out, 'utf8');
   return { buf: zip(names.map((n) => ({ name: n, data: all[n] }))), done, notes };

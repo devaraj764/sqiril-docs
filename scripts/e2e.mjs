@@ -2,7 +2,7 @@
 //   npm run build && npm run e2e          SQIRIL_REPO=<path of the Sqiril Copilot repo, built: npm run build there>  CHROME=<path of Chrome>
 // It opens the app from the Apps page, types in a paragraph, splits and joins paragraphs, changes a style, has the Copilot's tool change the file, then
 // keeps and undoes its changes, checks that everything else in the file stays as it was, and checks the sandbox.
-import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import zlib from 'node:zlib';
 const HERE = path.dirname(new URL(import.meta.url).pathname), DOCS = path.resolve(HERE, '..'), SQIRIL = path.resolve(process.env.SQIRIL_REPO || path.join(DOCS, '..', 'SqirilCopilot'));
 process.env.SQIRIL_VERSION ??= JSON.parse(fs.readFileSync(path.join(DOCS, 'app.json'), 'utf8')).minSqirilVersion;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-home-')); process.env.HOME = home; process.env.USERPROFILE = home;
@@ -16,6 +16,14 @@ const { unzip } = await import(`${DOCS}/src/office/extract.js`);
 const settings = await import(`${SQIRIL}/packages/core/lib/base/settings.js`); await settings.save({ onboarded: true });
 const puppeteer = (await import('puppeteer-core')).default;
 const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'docs-e2e-')); console.log('screenshots in', OUT);
+/** A real PNG of w by h pixels, one colour (for adding a picture). */
+const png = (w, h, rgb = [30, 120, 200]) => {
+  const crc = (b) => { let c, t = []; for (let n = 0; n < 256; n++) { c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } let x = 0xffffffff; for (const v of b) x = t[(x ^ v) & 255] ^ (x >>> 8); return (x ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]), c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: w }, () => rgb).flat())]);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.concat(Array.from({ length: h }, () => row)))), chunk('IEND', Buffer.alloc(0))]);
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = []; const ok = (n, c, extra = '') => { results.push([c ? 'PASS' : 'FAIL', n, extra]); console.log(c ? 'PASS' : 'FAIL', n, extra); };
 
@@ -209,6 +217,70 @@ try {
   await frame.evaluate(() => [...document.querySelectorAll('.tbar button')].find((b) => b.textContent === 'Row below').click()); await settle();
   ok('Row below adds a row', await frame.$$eval('#page .docTable td', (a) => a.length) === 9);
   await page.screenshot({ path: path.join(OUT, '4-rich.png') });
+
+  // undo and redo of your own edits: the buttons and the keys
+  const cells = () => frame.$$eval('#page .docTable td', (a) => a.length);
+  ok('Undo is available after your edits', await frame.$eval(bar('undo'), (b) => !b.disabled));
+  await frame.click(bar('undo')); await settle();
+  ok('the Undo button takes back the last edit (the added row)', await cells() === 6, String(await cells()));
+  ok('Redo is now available', await frame.$eval(bar('redo'), (b) => !b.disabled));
+  await frame.click(bar('redo')); await settle();
+  ok('the Redo button puts it back', await cells() === 9);
+  await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control'); await settle();
+  ok('Ctrl+Z steps back too', await cells() === 6);
+  await page.keyboard.down('Control'); await page.keyboard.press('y'); await page.keyboard.up('Control'); await settle();
+  ok('Ctrl+Y steps forward', await cells() === 9);
+
+  // pictures: Insert > Picture (the file chooser), shown, selected, resized, deleted
+  const pngFile = path.join(os.tmpdir(), `e2e-${process.pid}.png`); fs.writeFileSync(pngFile, png(160, 80));
+  await (await frame.$('#page .para[data-i="4"]')).click(); await frame.click(bar('insert'));
+  const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 8000 }).catch(() => null), frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent.startsWith('Picture')).click())]);
+  ok('Insert > Picture opens the file chooser', !!chooser);
+  if (chooser) await chooser.accept([pngFile]); await frame.waitForSelector('#page img.pic[src]', { timeout: 10000 }).catch(() => {}); await settle();
+  const shownPic = await frame.$eval('#page img.pic', (i) => ({ w: i.naturalWidth, h: i.naturalHeight, at: i.closest('.para').dataset.i })).catch(() => null);
+  ok('the picture is in the file and shown in the page, after the paragraph', /<w:drawing>/.test(doc()) && part('word/media/image1.png')?.length > 50 && shownPic?.w === 160 && shownPic?.h === 80 && shownPic?.at === '5', JSON.stringify(shownPic));
+  await frame.click('#page img.pic'); await sleep(300);
+  ok('clicking the picture selects it and shows the picture tools', await frame.$eval('#page img.pic', (i) => i.classList.contains('on')) && await frame.evaluate(() => [...document.querySelectorAll('.tbar:not([hidden])')].some((b) => b.textContent.startsWith('Picture'))));
+  await frame.evaluate(() => [...document.querySelectorAll('.tbar:not([hidden]) button')].find((b) => b.textContent === '50%').click()); await settle();
+  const extent = Number(/<wp:extent cx="(\d+)"/.exec(doc())?.[1]);
+  ok('50% makes it half the width of the text', Math.abs(extent - 481.9 / 2 * 12700) < 30000, String(extent));
+  ok('the picture stays selected after the change', await frame.$eval('#page img.pic', (i) => i.classList.contains('on')));
+  await page.keyboard.press('Delete'); await settle();
+  ok('Delete removes the picture', !/<w:drawing>/.test(doc()) && !(await frame.$('#page img.pic')));
+
+  // a picture dropped on the page, as from the desktop
+  await frame.evaluate((b64) => { const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); const dt = new DataTransfer(); dt.items.add(new File([bytes], 'dropped.png', { type: 'image/png' })); const t = document.querySelector('#page .para[data-i="3"]'); t.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); }, fs.readFileSync(pngFile).toString('base64'));
+  await frame.waitForSelector('#page img.pic[src]', { timeout: 10000 }).catch(() => {}); await settle();
+  ok('a picture dropped on the page is added after that paragraph', await frame.$eval('#page img.pic', (i) => i.closest('.para').dataset.i).catch(() => '') === '4');
+  await frame.click('#page img.pic'); await page.keyboard.press('Delete'); await settle();
+
+  // header, footer and page number
+  await frame.click('#page .hf.footer'); await page.keyboard.type('Confidential'); await sleep(2200);
+  const footerPart = () => part('word/footer1.xml') || '';
+  ok('text typed in the footer is saved as the footer', /Confidential/.test(footerPart()) && /footerReference/.test(doc()));
+  await frame.click(bar('insert')); await frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent === 'Page number, bottom centre').click()); await settle();
+  ok('Insert > Page number adds the page number field to the footer, centred, and keeps its text', /PAGE/.test(footerPart()) && /Confidential/.test(footerPart()) && /<w:jc w:val="center"\/>/.test(footerPart()) && /Confidential\s+·\s+\{page\}/.test(await frame.$eval('#page .hf.footer', (e) => e.textContent)));
+  await frame.click('#page .hf.header'); await page.keyboard.type('Quarterly report, draft'); await sleep(2200);
+  ok('text typed in the header is saved as the header', /Quarterly report, draft/.test(part('word/header1.xml') || ''));
+
+  // several paragraphs at once: drag across them, delete, undo; paste several lines
+  const box = async (i) => (await (await frame.$(`#page .para[data-i="${i}"]`)).boundingBox());
+  const a = await box(1), b2 = await box(2);
+  await page.mouse.move(a.x + 20, a.y + a.height / 2); await page.mouse.down(); await page.mouse.move(b2.x + 20, b2.y + b2.height / 2, { steps: 6 }); await page.mouse.up(); await sleep(300);
+  ok('dragging from one paragraph into the next selects both', await frame.$$eval('#page .para.sel', (x) => x.length) === 2);
+  await page.keyboard.press('Delete'); await settle();
+  const afterDelete = await call('doc_read', { path: rich });
+  ok('Delete removes the selected paragraphs', !/Revenue/.test(afterDelete) && !/celebrate/.test(afterDelete) && /Costs/.test(afterDelete));
+  await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control'); await settle();
+  ok('Ctrl+Z brings them back', /Revenue/.test(await call('doc_read', { path: rich })) && /celebrate/.test(await call('doc_read', { path: rich })));
+  await (await frame.$('#page .para[data-i="1"]')).click(); await page.keyboard.down('Control'); await page.keyboard.press('End'); await page.keyboard.up('Control');
+  await frame.evaluate(() => { const dt = new DataTransfer(); dt.setData('text/plain', 'First pasted\nSecond pasted\nThird pasted'); document.querySelector('#page .para[data-i="1"]').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }); await settle();
+  const pasted = await call('doc_read', { path: rich });
+  ok('pasting several lines makes several paragraphs, the first joined to the one pasted into', /Revenue[^\n]*First pasted\n\[\d+\] Second pasted\n\[\d+\] Third pasted\n/.test(pasted), pasted.split('\n').slice(2, 6).join(' | '));
+  ok('the table and picture tools are out of sight when they do not apply', await frame.evaluate(() => [...document.querySelectorAll('.tbar')].every((b) => getComputedStyle(b).display === 'none')));
+  await pick(3, 0, 5); await frame.click(bar('sup')); await settle();
+  ok('Superscript is written to the file and the button shows it', /<w:vertAlign w:val="superscript"\/>/.test(doc()) && await frame.$eval(bar('sup'), (b) => b.classList.contains('on')));
+  await page.screenshot({ path: path.join(OUT, '5-features.png') });
 
   // the window and the sandbox
   const blocked = await frame.evaluate(async () => { try { await fetch('https://example.com/', { mode: 'no-cors' }); return false; } catch { return true; } });

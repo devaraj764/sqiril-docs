@@ -6,10 +6,10 @@ import { buildBar, covers, stepSize, uniform, wordAt } from './richbar.js';
 const STYLE_OF = { title: 'title', h1: 'heading1', h2: 'heading2', h3: 'heading3', h4: 'heading4' };
 
 export function setupRich(app) {
-  const { state, $, el, send, say, paraEl, focusAt } = app;
+  const { state, $, el, send, say, paraEl, focusAt, step } = app;
   const page = $('page');
   const multi = { a: -1, b: -1 };
-  let last = null, findOn = false, find = { matches: [], at: -1 }, frame = 0;
+  let last = null, findOn = false, find = { matches: [], at: -1 }, frame = 0, dragFrom = -1;
 
   const para = (i) => state.paras.find((p) => p.i === i);
   const text = (i) => paraEl(i)?.textContent ?? para(i)?.text ?? '';
@@ -83,11 +83,11 @@ export function setupRich(app) {
     const cur = uniform(ts.flatMap((t) => covers(para(t.i)?.runs || [], ...range(t), (f) => f.sz))) ?? 11; format({ sz: stepSize(cur, dir) });
   };
 
-  /** Where a new block (table, line, page break) goes: after the paragraph the caret is in, or after the table it is in. */
-  function placement() {
-    const c = current(); if (!c) { say('Click where it should go first.', true); return null; }
-    const p = para(c.i); if (!p?.tbl) return { after: c.i };
-    const next = state.paras.find((q) => q.i > c.i && q.tbl?.id !== p.tbl.id);
+  /** Where a new block (table, picture, line, page break) goes: after the paragraph the caret is in (or the one given), or after the table it is in. */
+  function placement(at = current()?.i) {
+    if (at === undefined) { const n = state.paras.findLast((q) => !q.tbl); if (!n) { say('Click where it should go first.', true); return null; } return { after: n.i }; }
+    const p = para(at); if (!p?.tbl) return { after: at };
+    const next = state.paras.find((q) => q.i > at && q.tbl?.id !== p.tbl.id);
     if (!next) { say('There is no paragraph under this table to put it after: click in another paragraph first.', true); return null; }
     return { before: next.i };
   }
@@ -108,7 +108,56 @@ export function setupRich(app) {
     });
   }
 
-  const bar = buildBar({ style, format, toggle, para: layout, indent, list, link, clear, size, table: (rows, cols) => insert('table', { rows, cols }), insert: (op) => insert(op), find: () => openFind() });
+  function script(kind) {
+    const ts = targets(); if (!ts) return hint();
+    const on = ts.flatMap((t) => covers(para(t.i)?.runs || [], ...range(t), (f) => !!f[kind]));
+    format({ va: on.length && on.every(Boolean) ? null : kind });
+  }
+  function pageNumber(al) {
+    const f = state.footer || { text: '' };
+    if (/\{page\}/.test(f.text)) { say('The footer already has a page number.'); return; }
+    run([{ op: 'footer', text: f.text ? `${f.text}  ·  {page}` : '{page}', al }]);
+  }
+
+  /* ---- pictures: add (a button, paste or drop), select, resize, delete ---- */
+  const pic = { i: -1, k: 0 }, MAXB = 3.4 * 1024 * 1024, KEEP_PX = 1600;
+  const pbar = el('div', { className: 'tbar', hidden: true });
+  const textPt = () => (state.page ? state.page.w - state.page.ml - state.page.mr : 468);
+  const picInfo = () => para(pic.i)?.pics?.[pic.k];
+  function markPic() {
+    for (const im of page.querySelectorAll('img.pic')) im.classList.toggle('on', pic.i >= 0 && Number(im.closest('.para')?.dataset.i) === pic.i && Number(im.dataset.k) === pic.k);
+    pbar.hidden = pic.i < 0 || !picInfo();
+  }
+  function selectPic(i, k) { pic.i = i; pic.k = k; clearMulti(); markPic(); }
+  function clearPic() { if (pic.i < 0) return; pic.i = -1; markPic(); }
+  const resizePic = (width) => { if (pic.i < 0) return; const keep = { i: pic.i, k: pic.k }; return run([{ op: 'imagesize', paragraph: keep.i, index: keep.k, width: Math.round(width * 10) / 10 }], { then: () => selectPic(keep.i, keep.k) }); };
+  function deletePic() {
+    if (pic.i < 0) return; const i = pic.i, p = para(i);
+    if (p?.text) { say('This picture shares its paragraph with text: delete the text first, or take the picture out in Word.', true); return; }
+    pic.i = -1; return run([{ op: 'delete', paragraph: i, picture: true }]);
+  }
+  /** The picture as base64, brought down to a size that fits when it is a big photo. */
+  async function prepare(file) {
+    if (!/^image\/(png|jpeg|gif)$/.test(file.type)) throw new Error('Pictures can be PNG, JPEG or GIF files.');
+    let blob = file;
+    if (file.type !== 'image/gif' && file.size > 1_500_000) {
+      const bmp = await createImageBitmap(file), f = Math.min(1, KEEP_PX / Math.max(bmp.width, bmp.height)), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(bmp.width * f)); cv.height = Math.max(1, Math.round(bmp.height * f)); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+      const small = await new Promise((r) => cv.toBlob(r, file.type, 0.85)); if (small && small.size < file.size) blob = small;
+    }
+    if (blob.size > MAXB) throw new Error('That picture is too large to add (over 3 MB even after shrinking it).');
+    const bytes = new Uint8Array(await blob.arrayBuffer()); let bin = '';
+    for (let n = 0; n < bytes.length; n += 0x8000) bin += String.fromCharCode(...bytes.subarray(n, n + 0x8000));
+    return btoa(bin);
+  }
+  async function addPicture(file, at = current()?.i) {
+    const where = placement(at); if (!where) return;
+    try { const data = await prepare(file); clearMulti(); await run([{ op: 'image', ...where, data, name: file.name || 'Picture' }], { then: () => say('Picture added') }); }
+    catch (e) { say(String(e.message || e), true); }
+  }
+  function picture() { const input = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif' }); input.onchange = () => { const f = input.files?.[0]; if (f) addPicture(f); }; input.click(); }
+
+  const bar = buildBar({ undo: () => step('doc_step_back'), redo: () => step('doc_step_forward'), picture, pageNumber, script, style, format, toggle, para: layout, indent, list, link, clear, size, table: (rows, cols) => insert('table', { rows, cols }), insert: (op) => insert(op), find: () => openFind() });
   const tools = $('tools2'); tools.append(bar.bar);
 
   /* ---- tables: the row and column tools show while the caret is in a table ---- */
@@ -116,24 +165,72 @@ export function setupRich(app) {
   const tbtn = (label, op, where) => { const b = el('button', { type: 'button', className: 'quiet small', textContent: label }); b.onmousedown = (e) => e.preventDefault(); b.onclick = () => { const c = current(); if (c) { clearMulti(); run([{ op, paragraph: c.i, ...(where ? { where } : {}) }], { then: () => focusAt(Math.min(c.i, state.paras.length - 1), 0) }); } }; return b; };
   tbar.append(el('span', { className: 'muted', textContent: 'Table' }), tbtn('Row above', 'tablerow', 'above'), tbtn('Row below', 'tablerow', 'below'), tbtn('Delete row', 'tablerow', 'delete'), tbtn('Column left', 'tablecol', 'left'), tbtn('Column right', 'tablecol', 'right'), tbtn('Delete column', 'tablecol', 'delete'), tbtn('Delete table', 'tabledelete'));
   tools.append(tbar);
+  const pbtn = (label, f) => { const b = el('button', { type: 'button', className: 'quiet small', textContent: label }); b.onmousedown = (e) => e.preventDefault(); b.onclick = f; return b; };
+  pbar.append(el('span', { className: 'muted', textContent: 'Picture' }), ...[25, 50, 75, 100].map((n) => pbtn(`${n}%`, () => resizePic(textPt() * n / 100))), pbtn('Smaller', () => resizePic((picInfo()?.w || 100) * 0.8)), pbtn('Larger', () => resizePic((picInfo()?.w || 100) * 1.25)), pbtn('Delete picture', deletePic));
+  tools.append(pbar);
 
   /* ---- paragraphs selected together: shift-click, or Ctrl+A ---- */
-  function mark() { for (const d of page.querySelectorAll('.para')) { const i = Number(d.dataset.i); d.classList.toggle('sel', multi.a >= 0 && i >= multi.a && i <= multi.b); } }
+  function mark() { for (const d of page.querySelectorAll('.para')) { const i = Number(d.dataset.i); d.classList.toggle('sel', multi.a >= 0 && i >= multi.a && i <= multi.b); } markPic(); }
   function setMulti(a, b) { multi.a = Math.min(a, b); multi.b = Math.max(a, b); getSelection().removeAllRanges(); mark(); refresh(); }
   function clearMulti() { if (multi.a < 0) return; multi.a = multi.b = -1; mark(); }
   page.addEventListener('mousedown', (e) => {
-    const d = paraOf(e.target), c = last;
+    const d = paraOf(e.target), c = last, im = e.target.closest?.('img.pic');
+    if (im && d) { e.preventDefault(); dragFrom = -1; selectPic(Number(d.dataset.i), Number(im.dataset.k)); return; }
+    clearPic(); dragFrom = !e.shiftKey && e.button === 0 && d ? Number(d.dataset.i) : -1;
     if (e.shiftKey && d && c && Number(d.dataset.i) !== c.i) { e.preventDefault(); setMulti(c.i, Number(d.dataset.i)); } else clearMulti();
   });
+  // dragging from one paragraph into another selects them together (the browser cannot select across the paragraphs, which are each their own box)
+  page.addEventListener('mousemove', (e) => {
+    if (dragFrom < 0 || !(e.buttons & 1)) return;
+    const d = paraOf(e.target); if (!d) return; const i = Number(d.dataset.i);
+    if (i !== dragFrom) setMulti(dragFrom, i); else if (multi.a >= 0) { clearMulti(); }
+  });
+  document.addEventListener('mouseup', () => { dragFrom = -1; });
   page.addEventListener('copy', (e) => { if (multi.a < 0) return; e.preventDefault(); e.clipboardData.setData('text/plain', indexes().map(text).join('\n')); });
+  page.addEventListener('cut', (e) => { if (multi.a < 0) return; e.preventDefault(); e.clipboardData.setData('text/plain', indexes().map(text).join('\n')); removeSelected(); });
+  /** Take out the paragraphs selected together (a table cell is emptied, not removed; when it is everything, one empty paragraph is left). */
+  function removeSelected() {
+    const is = indexes(); if (!is.length) return; const everything = is.length === state.paras.length;
+    const ops = is.map((i, n) => { const p = para(i); return p.tbl || (everything && n === 0) ? { op: 'set', paragraph: i, text: '', expect: state.base.get(i) ?? '' } : { op: 'delete', paragraph: i, ...(p.img ? { picture: true } : {}) }; });
+    clearMulti(); run(ops);
+  }
+  /** Pasted text with several lines becomes several paragraphs, shaped like the one it went into. */
+  function pasteLines(d, t) {
+    const i = Number(d.dataset.i), p = para(i), c = current(); if (!p) return;
+    const lines = t.replace(/\r/g, '').replace(/\n$/, '').split('\n'), cur = text(i), at = c && c.i === i ? c : { from: cur.length, to: cur.length };
+    const before = cur.slice(0, at.from), after = cur.slice(at.to), expect = state.base.get(i) ?? '';
+    if (p.tbl) { run([{ op: 'set', paragraph: i, text: before + lines.join(' ') + after, expect }]); return; }
+    const ops = [{ op: 'set', paragraph: i, text: before + lines[0], expect }];
+    for (const l of lines.slice(1, -1)) ops.push({ op: 'insert', after: i, text: l });
+    ops.push({ op: 'insert', after: i, text: lines.at(-1) + after }); run(ops);
+  }
+  page.addEventListener('paste', (e) => {
+    const f = [...(e.clipboardData?.files || [])].find((x) => x.type.startsWith('image/'));
+    if (f) { e.preventDefault(); addPicture(f); return; }
+    const t = e.clipboardData?.getData('text/plain') ?? '', d = paraOf(e.target);
+    if (d && d.contentEditable !== 'false' && /\n/.test(t.replace(/\r?\n$/, ''))) { e.preventDefault(); pasteLines(d, t); }
+  });
+  page.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.items || [])].some((x) => x.kind === 'file')) e.preventDefault(); });
+  page.addEventListener('drop', (e) => {
+    const f = [...(e.dataTransfer?.files || [])].find((x) => x.type.startsWith('image/')); if (!f) return;
+    e.preventDefault(); const d = paraOf(e.target); addPicture(f, d ? Number(d.dataset.i) : current()?.i);
+  });
   page.addEventListener('keydown', (e) => {
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (mod && k === 'a') { e.preventDefault(); if (state.paras.length) setMulti(0, state.paras.length - 1); return; }
     if (mod && !e.altKey && ['b', 'i', 'u'].includes(k)) { e.preventDefault(); toggle(k); return; }
     if (mod && k === 'k') { e.preventDefault(); link(); return; }
-    if (multi.a >= 0 && ((!mod && e.key.length === 1) || ['Backspace', 'Delete', 'Enter'].includes(e.key))) { e.preventDefault(); if (e.key !== 'Enter') say('Several paragraphs are selected: click one to type in it.'); clearMulti(); }
+    if (multi.a >= 0 && !mod && (e.key === 'Backspace' || e.key === 'Delete')) { e.preventDefault(); removeSelected(); return; }
+    if (multi.a >= 0 && ((!mod && e.key.length === 1) || e.key === 'Enter')) { e.preventDefault(); if (e.key !== 'Enter') say('Several paragraphs are selected: click one to type in it, or press Delete to remove them.'); clearMulti(); }
   }, true);
-  document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !$('book').hidden) { e.preventDefault(); openFind(); } });
+  document.addEventListener('keydown', (e) => {
+    if ($('book').hidden) return;
+    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), field = !!e.target.closest?.('input, select, textarea');
+    if (mod && k === 'f') { e.preventDefault(); openFind(); return; }
+    // Ctrl+Z steps back your last saved edit; while something typed is still waiting to be saved, the browser's own undo of the typing is left alone
+    if (mod && !field && !state.dirty.size && (k === 'y' || k === 'z')) { e.preventDefault(); step(k === 'z' && !e.shiftKey ? 'doc_step_back' : 'doc_step_forward'); return; }
+    if (!mod && !field && pic.i >= 0 && (e.key === 'Delete' || e.key === 'Backspace')) { e.preventDefault(); deletePic(); }
+  });
 
   /* ---- showing what the selection is like ---- */
   function refresh() {
@@ -144,7 +241,7 @@ export function setupRich(app) {
       const first = ts?.[0] && para(ts[0].i);
       if (first) {
         const vals = (pick) => uniform(ts.flatMap((t) => covers(para(t.i)?.runs || [], ...(t.whole ? [undefined, undefined] : t.to > t.from ? [t.from, t.to] : [Math.max(0, t.from - 1), t.from + 1]), pick)));
-        bar.update({ style: STYLE_OF[first.k], ff: vals((f) => f.ff), sz: vals((f) => f.sz), b: vals((f) => !!f.b), i: vals((f) => !!f.i), u: vals((f) => !!f.u), st: vals((f) => !!f.st), c: vals((f) => f.c), hl: vals((f) => f.hl), al: first.fmt?.al, ln: first.fmt?.ln, list: first.ls });
+        bar.update({ style: STYLE_OF[first.k], ff: vals((f) => f.ff), sz: vals((f) => f.sz), b: vals((f) => !!f.b), i: vals((f) => !!f.i), u: vals((f) => !!f.u), st: vals((f) => !!f.st), sup: vals((f) => !!f.sup), sub: vals((f) => !!f.sub), c: vals((f) => f.c), hl: vals((f) => f.hl), al: first.fmt?.al, ln: first.fmt?.ln, list: first.ls });
         tbar.hidden = !first.tbl;
       } else tbar.hidden = true;
       const words = state.paras.reduce((n, p) => n + (p.text.match(/\S+/g)?.length ?? 0), 0);
@@ -182,5 +279,5 @@ export function setupRich(app) {
   };
   $('frall').onclick = () => { if (!fq.value || !find.matches.length) return; const n = find.matches.length; run([{ op: 'replace', find: fq.value, replace: fr.value, matchCase: fc.checked }], { then: () => { say(`Replaced ${n} ${n === 1 ? 'time' : 'times'}`); paintFind(); } }); };
 
-  return { refresh, show(on) { tools.hidden = !on; if (!on) { closeFind(); clearMulti(); bar.close(); } }, clearMulti, mark };
+  return { refresh, history: (h) => bar.history(h), show(on) { tools.hidden = !on; if (!on) { closeFind(); clearMulti(); clearPic(); bar.close(); } }, clearMulti, mark };
 }

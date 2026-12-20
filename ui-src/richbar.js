@@ -50,6 +50,8 @@ const ICON = {
   numbers: svg('<path d="M10 6h10M10 12h10M10 18h10"/><text x="3" y="8" font-size="6" fill="currentColor" stroke="none">1</text><text x="3" y="14" font-size="6" fill="currentColor" stroke="none">2</text><text x="3" y="20" font-size="6" fill="currentColor" stroke="none">3</text>'),
   indent: svg('<path d="M4 6h16M11 10h9M11 14h9M4 18h16M4 9l3 3-3 3"/>'), outdent: svg('<path d="M4 6h16M11 10h9M11 14h9M4 18h16M7 9l-3 3 3 3"/>'),
   link: svg('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>'), clear: svg('<path d="M6 5h12M12 5v5M9 19h6M4 20 20 4"/>'),
+  undo: svg('<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'), redo: svg('<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>'),
+  picture: svg('<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 16-5-5-8 8"/>'),
   table: svg('<rect x="4" y="5" width="16" height="14" rx="1"/><path d="M4 10h16M4 15h16M10 5v14M15 5v14"/>'), find: svg('<circle cx="11" cy="11" r="6"/><path d="m21 21-5.2-5.2"/>'), plus: svg('<path d="M12 5v14M5 12h14"/>'), minus: svg('<path d="M5 12h14"/>'),
 };
 
@@ -103,14 +105,15 @@ export function buildBar(h) {
     const g = document.createElement('div'); g.className = 'grid'; const cap = document.createElement('div'); cap.className = 'cap'; cap.textContent = 'Table';
     for (let r = 1; r <= 6; r++) for (let c = 1; c <= 8; c++) { const s = document.createElement('button'); s.type = 'button'; s.className = 'gc'; s.dataset.r = String(r); s.dataset.c = String(c); s.setAttribute('aria-label', `${r} by ${c} table`);
       s.onmouseenter = () => { for (const x of g.children) x.classList.toggle('on', Number(x.dataset.r) <= r && Number(x.dataset.c) <= c); cap.textContent = `Table ${r} × ${c}`; }; s.onclick = () => { close(); h.table(r, c); }; g.append(s); }
-    p.append(cap, g, item('Link…', () => h.link()), item('Horizontal line', () => h.insert('hr')), item('Page break', () => h.insert('pagebreak')));
+    p.append(cap, g, item('Picture…', () => h.picture()), item('Link…', () => h.link()), item('Horizontal line', () => h.insert('hr')), item('Page break', () => h.insert('pagebreak')), item('Page number, bottom centre', () => h.pageNumber('center')), item('Page number, bottom right', () => h.pageNumber('right')));
   }));
   insert.classList.add('text');
 
   const align = (al) => btn(`al-${al}`, `Align ${al}`, ICON[al], () => h.para({ al }));
   bar.append(
+    btn('undo', 'Undo (Ctrl+Z)', ICON.undo, () => h.undo()), btn('redo', 'Redo (Ctrl+Y)', ICON.redo, () => h.redo()), sep(),
     style, ff, btn('size-', 'Smaller', ICON.minus, () => h.size(-1)), sz, dl, btn('size+', 'Bigger', ICON.plus, () => h.size(1)), sep(),
-    toggle('b', 'Bold (Ctrl+B)', '<b>B</b>'), toggle('i', 'Italic (Ctrl+I)', '<i>I</i>'), toggle('u', 'Underline (Ctrl+U)', '<u>U</u>'), toggle('st', 'Strikethrough', '<s>S</s>'), colour('c', 'Text colour', '<b>A</b>'), colour('hl', 'Highlight colour', '<span class="hlg">ab</span>'), sep(),
+    toggle('b', 'Bold (Ctrl+B)', '<b>B</b>'), toggle('i', 'Italic (Ctrl+I)', '<i>I</i>'), toggle('u', 'Underline (Ctrl+U)', '<u>U</u>'), toggle('st', 'Strikethrough', '<s>S</s>'), btn('sup', 'Superscript', 'x<sup>2</sup>', () => h.script('sup')), btn('sub', 'Subscript', 'x<sub>2</sub>', () => h.script('sub')), colour('c', 'Text colour', '<b>A</b>'), colour('hl', 'Highlight colour', '<span class="hlg">ab</span>'), sep(),
     align('left'), align('center'), align('right'), align('justify'), spacing, sep(),
     btn('bullets', 'Bulleted list', ICON.bullets, () => h.list('bullet')), btn('numbers', 'Numbered list', ICON.numbers, () => h.list('number')), btn('outdent', 'Decrease indent', ICON.outdent, () => h.indent(-1)), btn('indent', 'Increase indent', ICON.indent, () => h.indent(1)), sep(),
     btn('link', 'Link (Ctrl+K)', ICON.link, () => h.link()), insert, btn('clear', 'Clear formatting', ICON.clear, () => h.clear()), btn('find', 'Find and replace (Ctrl+F)', ICON.find, () => h.find()),
@@ -119,12 +122,15 @@ export function buildBar(h) {
   /** Show what the selection is like: { style, ff, sz, b, i, u, st, c, hl, al, ln, list } (a missing value means mixed). */
   function update(s) {
     const set = (key, on) => bar.querySelector(`[data-key="${key}"]`)?.classList.toggle('on', !!on);
-    for (const k of ['b', 'i', 'u', 'st']) set(k, s[k]);
+    for (const k of ['b', 'i', 'u', 'st', 'sup', 'sub']) set(k, s[k]);
     for (const al of ['left', 'center', 'right', 'justify']) set(`al-${al}`, (s.al || 'left') === al);
     set('bullets', s.list === 'bullet'); set('numbers', s.list === 'number');
     style.value = s.style || 'normal'; ff.value = FONTS.includes(s.ff) ? s.ff : ''; if (document.activeElement !== sz) sz.value = s.sz ? String(s.sz) : '';
     spacing.value = SPACINGS.includes(s.ln) ? String(s.ln) : '';
     const sw = (key) => bar.querySelector(`[data-key="${key}"] .swatch`); if (sw('c')) sw('c').style.background = s.c || '#000000'; if (sw('hl')) sw('hl').style.background = s.hl || 'transparent';
   }
-  return { bar, update, close, popover: (anchorEl, build) => open(anchorEl, build) };
+  /** Grey out Undo and Redo when there is nothing to step to. */
+  function history(s) { for (const [k, on] of [['undo', s.canUndo], ['redo', s.canRedo]]) { const b = bar.querySelector(`[data-key="${k}"]`); if (b) { b.disabled = !on; b.setAttribute('aria-disabled', String(!on)); } } }
+  history({ canUndo: false, canRedo: false });
+  return { bar, update, history, close, popover: (anchorEl, build) => open(anchorEl, build) };
 }
