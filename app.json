@@ -1,0 +1,73 @@
+{
+  "id": "docs",
+  "name": "Docs",
+  "version": "0.1.0",
+  "description": "Open Word files in Sqiril, edit them yourself, and watch the Copilot change paragraphs live, with Keep and Undo for each change.",
+  "about": "A document editor in Sqiril's window. The Copilot reads and changes the text of .docx files in the folders you choose, and you see its changes marked in the document with the old and new text, and Keep or Undo each one. Only the text it changes is touched: pictures, styles, headers, footers, comments and the formatting of every other word stay exactly as Word wrote them. It never sends a file anywhere and works only in the folders you gave it.",
+  "author": "Sqiril",
+  "homepage": "https://github.com/devaraj764/sqiril-docs",
+  "license": "MIT",
+  "icon": "icon.svg",
+  "minSqirilVersion": "0.1.0-beta.4",
+  "run": {
+    "command": "node",
+    "args": [
+      "src/server.js"
+    ]
+  },
+  "folders": true,
+  "screen": {
+    "dir": "ui",
+    "entry": "index.html",
+    "opens": [
+      ".docx"
+    ]
+  },
+  "tools": [
+    {
+      "name": "docs_list",
+      "does": "List the Word files in the folders you allowed, newest first",
+      "changes": false
+    },
+    {
+      "name": "doc_load",
+      "does": "Load a whole document for the editor screen (paragraphs, headings, lists, tables, bold and italic)",
+      "changes": false
+    },
+    {
+      "name": "doc_version",
+      "does": "When a file last changed, so the editor notices the Copilot's changes",
+      "changes": false
+    },
+    {
+      "name": "doc_read",
+      "does": "Read a Word document as numbered paragraphs, whole or a part of it",
+      "changes": false
+    },
+    {
+      "name": "doc_apply",
+      "does": "Change paragraphs of a Word document in place: set, replace, insert, delete or restyle; the change can be undone",
+      "changes": true
+    },
+    {
+      "name": "doc_save_edits",
+      "does": "Save the text you typed in the editor",
+      "changes": true
+    },
+    {
+      "name": "doc_changes",
+      "does": "List the Copilot's changes you have not kept or undone, with the paragraphs and their old and new text",
+      "changes": false
+    },
+    {
+      "name": "doc_undo",
+      "does": "Undo one of the Copilot's changes: the file goes back as it was",
+      "changes": true
+    },
+    {
+      "name": "doc_keep",
+      "does": "Accept one of the Copilot's changes so it stays",
+      "changes": true
+    }
+  ]
+}

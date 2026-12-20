@@ -1,44 +1,54 @@
 # Docs for Sqiril Copilot
 
-A Word document editor app for [Sqiril Copilot](https://github.com/devaraj764/SqirilCopilot): open a `.docx` in Sqiril, edit it yourself, and review the Copilot's edits as tracked changes.
+A Word document editor app for [Sqiril Copilot](https://github.com/devaraj764/SqirilCopilot). Open a `.docx` in Sqiril, edit it yourself, and watch the Copilot change paragraphs live, with **Keep** and **Undo** for each change.
 
-## What it will do
+## How it works
 
-**Files:** `.docx`. `.doc` and `.odt` open as an editable `.docx` copy; the original is never changed.
+The Copilot reads and changes the text of `.docx` files in the folders you chose, using this app's tools. You open the same file in the editor (the app's screen) and see:
 
-**Tools for the Copilot** (planned, names may change):
+- the document as it is: headings, lists, bold, italic, underline, and tables;
+- the Copilot's changes marked in the text, with the old and new wording in a panel, and **Keep** or **Undo** for each change (Undo puts the file back exactly as it was);
+- your own typing saved into the same file a moment after you stop.
 
-- `docs_read`: the document as blocks (headings, paragraphs, tables, images), each with a stable id
-- `docs_apply`: operations on blocks (replace, insert, delete, format), saved as Word tracked changes
-- `docs_check`: what the change did, and anything that did not apply
+**Only the text that changes is touched.** The app patches the document's XML, so pictures, styles, headers, footers, comments, tables you did not edit and the formatting of every other word stay byte for byte as Word wrote them. Text typed at the end of a bold word is bold; a word replaced inside an italic run stays italic.
 
-**Your control:**
+## In the editor
 
-- Every Copilot edit arrives as a Word tracked change: accept or reject each one, here or in Word
-- **Undo** for each Copilot turn
-- Sections the Copilot may not change, and text hidden from the AI
+- Type in any paragraph. **Enter** splits it at the caret (the second half becomes a new paragraph like it); **Backspace** at the start joins it to the one before; **Shift+Enter** makes a new line inside a paragraph.
+- The style box in the top bar turns the paragraph you are in into a heading, a title or normal text.
+- Search and sort the file list, and narrow it to a folder.
 
-**Built on:** To be chosen in a prototype: [Univer Docs](https://github.com/dream-num/univer) (Apache-2.0) or a [Tiptap](https://github.com/ueberdosis/tiptap) (MIT) editor with `.docx` import and export. Saving patches only the changed paragraphs, as Sqiril already does.
+## Tools for the Copilot
 
-## Who does what
+| Tool | What it does |
+| --- | --- |
+| `doc_read` | the document as numbered paragraphs (`[3] (Heading 1) text`), whole or a part |
+| `doc_apply` | `set`, `replace`, `insert`, `delete` or `style` edits, in place, undoable |
+| `doc_changes`, `doc_undo`, `doc_keep` | review the Copilot's changes |
+| `docs_list`, `doc_load`, `doc_version`, `doc_save_edits` | what the editor screen uses |
 
-| | This app | [File tools](https://github.com/devaraj764/sqiril-file-tools) |
-|---|---|---|
-| Job | Editing inside one document, by you and by the Copilot, with a screen | Work on files and folders in the background, no screen |
-| Examples | Rewrite a paragraph, add a section, fix a table, restyle headings | Find, copy, move, rename, delete; make a new file from a request; convert between formats; PDF pages; pictures; zip |
-| Your control | You see each Copilot change, keep it or undo it, and edit by hand | Changes are saved as a copy unless you say otherwise; anything that changes a file asks first |
+Paragraph numbers in one `doc_apply` call always mean the paragraphs as they were before the call, so inserts and deletes in the same call never shift later edits. Every tool can be switched off, or set to ask each time, on the app's page in Sqiril.
 
-Editing tools that File tools has today for these files (`docx_replace_text`) move here when this app ships.
+## What it does not do yet
 
-## Status
+- Formatting you apply in the editor (bold, colours, fonts) is not saved; the Copilot cannot format text either. Only text, headings and lists structure are.
+- It does not show pictures, headers, footers, footnotes or text boxes, and does not change them.
+- Tables: the text of cells can be edited, but rows and columns cannot be added or removed.
+- Changes already tracked inside the file (Word's Track Changes) are not shown: inserted text counts as text, deleted text is ignored.
+- Only `.docx`; `.doc` and `.odt` do not open.
 
-Planned. Nothing here is installable yet, and the app is not on Sqiril's apps list.
+## Safety
 
-It needs two things first:
+The app runs in Sqiril's sandbox: it can read and write only the folders you gave it, cannot reach the network, and cannot start other programs. The editor screen runs in a sandboxed frame with no network. Each Copilot change keeps the previous version in a `Sqiril undo` folder next to the file until you keep it.
 
-1. **App screens in Sqiril Copilot**, so an app can show its editor in Sqiril's window (in a sandboxed frame) and its tools can act on the open document.
-2. **[sqiril-app-sdk](https://github.com/devaraj764/sqiril-app-sdk)**, the shared code every Sqiril app uses: the folder rules, safe saving, a snapshot and undo for every Copilot turn, and the link between the editor screen and the Copilot.
+## Build and test
 
-## Licence
+```bash
+npm install
+npm run check     # build the app into dist/ and run the tests
+npm run e2e       # real Sqiril + headless Chrome; needs SQIRIL_REPO (a built Sqiril checkout) and CHROME
+```
 
-MIT, unless a part it is built on needs otherwise; that will be decided before the first release.
+Install it in Sqiril from the Apps page ("Install from a folder": `dist/`), or from the apps list once a release is published. A release is made by pushing a `v<version>` tag; the workflow builds, tests, attests and registers it on the Sqiril site.
+
+MIT licence.
