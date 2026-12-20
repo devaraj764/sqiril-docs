@@ -13,7 +13,7 @@ import { numberingSheet, pageOf, paraFormat, runFormat, styleSheet } from './for
 import { checkPara, checkRun, clearText, formatText, indentStep, setParagraph } from './rich.js';
 import { linkTargets, setLink, setList } from './lists.js';
 import { changeTable, tableXml, textWidth } from './tables.js';
-import { insertPicture, mediaOf, picsOf, resizePicture } from './images.js';
+import { insertPicture, mediaOf, picsOf, removePicture, resizePicture, setAlt } from './images.js';
 import { addRefs, readHeadFoot, writeHeadFoot } from './headfoot.js';
 
 const PART = 'word/document.xml';
@@ -143,7 +143,7 @@ export function model(buf, { format = false } = {}) {
   const { all, xml } = open(buf);
   const ps = paragraphs(xml);
   const ids = all['word/styles.xml'] ? [...all['word/styles.xml'].toString('utf8').matchAll(/<w:style\s[^>]*w:styleId="([^"]*)"/g)].map((m) => m[1]) : [];
-  const sheet = format ? Object.assign(styleSheet(all['word/styles.xml']?.toString('utf8')), { numbering: numberingSheet(all['word/numbering.xml']?.toString('utf8')), links: linkTargets(all['word/_rels/document.xml.rels']?.toString('utf8')), media: mediaOf(all['word/_rels/document.xml.rels']?.toString('utf8'), all) }) : null;
+  const sheet = format ? Object.assign(styleSheet(all['word/styles.xml']?.toString('utf8'), all['word/theme/theme1.xml']?.toString('utf8')), { numbering: numberingSheet(all['word/numbering.xml']?.toString('utf8')), links: linkTargets(all['word/_rels/document.xml.rels']?.toString('utf8')), media: mediaOf(all['word/_rels/document.xml.rels']?.toString('utf8'), all) }) : null;
   return { paragraphs: ps.map((p) => describe(xml, p, sheet)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS, ...(format ? { page: pageOf(xml), header: readHeadFoot(all, xml, 'header'), footer: readHeadFoot(all, xml, 'footer') } : {}) };
 }
 
@@ -350,6 +350,13 @@ export function edit(buf, edits) {
       const r = insertPicture(ctx, xml, bytes, { width: e.width, alt: typeof e.alt === 'string' ? e.alt : '', name: typeof e.name === 'string' && e.name ? e.name.replace(/\.[a-z0-9]+$/i, '') : 'Picture', textPt: textWidth(xml) / 20 });
       if (typeof r === 'string') { notes.push(r); continue; }
       const map = key === 'after' ? after : before; map.set(n, [...(map.get(n) || []), r.xml]); done.push(`picture ${key} ${n}`);
+    } else if (e.op === 'imagealt' || e.op === 'imagedelete') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      const idx = Number.isInteger(e.index) ? e.index : 0;
+      const next = e.op === 'imagealt' ? (typeof e.alt === 'string' ? setAlt(px[n], idx, e.alt) : null) : removePicture(px[n], idx);
+      if (e.op === 'imagealt' && typeof e.alt !== 'string') { notes.push('Alt text needs "alt": the words describing the picture.'); continue; }
+      if (next === null) { notes.push(`Paragraph ${n} has no picture${idx ? ` number ${idx}` : ''}.`); continue; }
+      if (next !== px[n]) { px[n] = next; done.push(`paragraph ${n} ${e.op === 'imagealt' ? 'picture description' : 'picture removed'}`); }
     } else if (e.op === 'imagesize') {
       const n = at(e, 'paragraph'); if (n < 0) continue;
       if (!(Number.isFinite(e.width) && e.width > 0)) { notes.push('A picture size needs width in points (a number above 0).'); continue; }
@@ -363,7 +370,7 @@ export function edit(buf, edits) {
       const r = writeHeadFoot(ctx, all, xml, e.op, e.text, e.al);
       if (r.note) { notes.push(r.note); continue; }
       usedHF.add(e.op); if (r.ref) refs.push(r.ref); done.push(`${e.op} text`);
-    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, header, footer, tablerow, tablecol or tabledelete.`);
+    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, header, footer, tablerow, tablecol or tabledelete.`);
   }
   if (!done.length) return { buf: null, done, notes };
   // put the document back together from the original pieces: what lies between the paragraphs is copied as it was

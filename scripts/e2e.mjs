@@ -245,6 +245,9 @@ try {
   const extent = Number(/<wp:extent cx="(\d+)"/.exec(doc())?.[1]);
   ok('50% makes it half the width of the text', Math.abs(extent - 481.9 / 2 * 12700) < 30000, String(extent));
   ok('the picture stays selected after the change', await frame.$eval('#page img.pic', (i) => i.classList.contains('on')));
+  await frame.evaluate(() => [...document.querySelectorAll('.tbar:not([hidden]) button')].find((b) => b.textContent === 'Description…').click());
+  await frame.waitForSelector('.pop .urlbox', { timeout: 5000 }).catch(() => {}); await page.keyboard.type('A blue box'); await page.keyboard.press('Enter'); await settle();
+  ok('Description saves the picture\'s alt text in the file', /descr="A blue box"/.test(doc()) && await frame.$eval('#page img.pic', (i) => i.alt) === 'A blue box');
   await page.keyboard.press('Delete'); await settle();
   ok('Delete removes the picture', !/<w:drawing>/.test(doc()) && !(await frame.$('#page img.pic')));
 

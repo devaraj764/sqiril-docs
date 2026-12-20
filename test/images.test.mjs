@@ -99,3 +99,21 @@ test('the pictures already in a file stay byte for byte when the text is edited'
   assert.ok(unzip(fs.readFileSync(f), (n) => n === 'word/media/image1.png')['word/media/image1.png'].equals(before));
   assert.equal(model(fs.readFileSync(f)).paragraphs[0].text, 'Uno');
 });
+
+test('alt text can be set on a picture, and one picture can be taken out of a paragraph that has text', async () => {
+  const f = fresh('f.docx'), img = path.join(root, 'f.png'); fs.writeFileSync(img, png(40, 20));
+  await run('doc_apply', { path: f, edits: [{ op: 'image', after: 0, path: img, alt: 'Old words' }] });
+  await run('doc_apply', { path: f, edits: [{ op: 'imagealt', paragraph: 1, alt: 'A "blue" box & more' }] });
+  assert.match(part(f, 'word/document.xml'), /descr="A &quot;blue&quot; box &amp; more"/);
+  assert.equal((await load(f)).paragraphs[1].pics[0].alt, 'A "blue" box & more');
+  assert.equal((part(f, 'word/document.xml').match(/descr=/g) || []).length, 1); // replaced, not added twice
+  assert.match(await run('doc_apply', { path: f, edits: [{ op: 'imagealt', paragraph: 0, alt: 'x' }] }), /no picture/);
+  // a paragraph with a word and a picture in it: only the picture goes
+  const doc = part(f, 'word/document.xml').replace(/(<w:p><w:r><w:drawing>[\s\S]*?<\/w:drawing><\/w:r>)(<\/w:p>)/, '$1<w:r><w:t>caption</w:t></w:r>$2');
+  const both = zip([{ name: '[Content_Types].xml', data: part(f, '[Content_Types].xml') }, { name: 'word/document.xml', data: doc }, { name: 'word/_rels/document.xml.rels', data: part(f, 'word/_rels/document.xml.rels') }, { name: 'word/media/image1.png', data: png(40, 20) }]);
+  fs.writeFileSync(f, both);
+  assert.equal((await load(f)).paragraphs[1].text, 'caption');
+  await run('doc_apply', { path: f, edits: [{ op: 'imagedelete', paragraph: 1 }] });
+  const m = await load(f); assert.deepEqual(m.paragraphs.map((p) => p.text), ['One', 'caption', 'Two']); assert.equal(m.paragraphs[1].pics, undefined);
+  assert.doesNotMatch(part(f, 'word/document.xml'), /<w:drawing/);
+});

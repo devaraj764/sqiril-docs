@@ -20,6 +20,7 @@
     "build": "node scripts/build.mjs",
     "test": "node --test test/*.test.mjs",
     "check": "npm run build && npm test",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "compat": "node scripts/compat.mjs"
   }
 }

@@ -20,7 +20,7 @@ The Copilot reads and changes the text of `.docx` files in the folders you chose
 - **Shift+click** picks several paragraphs (Ctrl+A picks them all): the paragraph buttons, the style box and the character buttons apply to every one of them whole.
 - **Tables:** Insert > Table adds one; while the caret is in a table, Row above or below, Column left or right and Delete row, column or table appear under the bar.
 - **Undo and redo** (the arrows in the bar, Ctrl+Z, Ctrl+Y): your own edits, typing included, one step at a time, up to 40. Each step is a snapshot of the file, so going back restores it exactly. If something else changed the file since (the Copilot, or Word), the history says so and starts again at your next edit. The Copilot's changes have their own Keep and Undo.
-- **Pictures:** shown in the page at their size. Insert > Picture (PNG, JPEG or GIF) adds one in its own paragraph, as does pasting an image or dropping a file on the page; big photos are brought down to fit. Click a picture to select it: 25%, 50%, 75% or 100% of the text width, Smaller, Larger, or Delete (the Delete key too). The paragraph's alignment buttons place it left, centre or right.
+- **Pictures:** shown in the page at their size. Insert > Picture (PNG, JPEG or GIF) adds one in its own paragraph, as does pasting an image or dropping a file on the page; big photos are brought down to fit. Click a picture to select it: 25%, 50%, 75% or 100% of the text width, Smaller, Larger, Description (the alt text), or Delete (the Delete key too; a picture that shares its paragraph with text goes alone). The paragraph's alignment buttons place it left, centre or right.
 - **Header and footer:** shown at the top and bottom of the page and editable when they hold only text (one with a picture or table is left to Word). `{page}` is the page number and `{pages}` the page count; Insert > Page number puts `{page}` in the footer, centred or right.
 - **Several paragraphs:** drag from one into another, Shift+click, or Ctrl+A. Delete or cut removes them (a table cell is emptied; if it is everything, one empty paragraph is left); copy gives their text. Pasting several lines makes several paragraphs.
 - **Superscript and subscript** buttons.
@@ -32,7 +32,7 @@ The Copilot reads and changes the text of `.docx` files in the folders you chose
 | Tool | What it does |
 | --- | --- |
 | `doc_read` | the document as numbered paragraphs (`[3] (Heading 1) text`), whole or a part |
-| `doc_apply` | text edits (`set`, `replace`, `insert`, `delete`, `style`) and look edits (`format` a word's font, size, colour, bold…; `paragraph` alignment, spacing, indent; `list`; `link`; `pagebreak`, `hr`, `table`, `image` (a PNG, JPEG or GIF file by path), `imagesize`, `header`, `footer` (with `{page}`), `tablerow`, `tablecol`, `tabledelete`), in place, undoable |
+| `doc_apply` | text edits (`set`, `replace`, `insert`, `delete`, `style`) and look edits (`format` a word's font, size, colour, bold…; `paragraph` alignment, spacing, indent; `list`; `link`; `pagebreak`, `hr`, `table`, `image` (a PNG, JPEG or GIF file by path), `imagesize`, `imagealt`, `imagedelete`, `header`, `footer` (with `{page}`), `tablerow`, `tablecol`, `tabledelete`), in place, undoable |
 | `doc_changes`, `doc_undo`, `doc_keep` | review the Copilot's changes |
 | `docs_list`, `doc_load`, `doc_version`, `doc_save_edits`, `doc_media`, `doc_history`, `doc_step_back`, `doc_step_forward` | what the editor screen uses |
 
@@ -40,11 +40,11 @@ Paragraph numbers in one `doc_apply` call always mean the paragraphs as they wer
 
 ## What it does not do yet
 
-- **Pictures:** only PNG, JPEG and GIF can be added; a picture that shares a paragraph with text is shown before the text, and cannot be deleted on its own; floating pictures are shown in line; alt text is not editable yet. Footnotes, comments and text boxes are not shown or changed, and a header or footer with a picture or table cannot be edited here.
+- **Pictures:** only PNG, JPEG and GIF can be added; a picture that shares a paragraph with text is shown before the text; floating pictures are shown in line. Footnotes, comments and text boxes are not shown or changed, and a header or footer with a picture or table cannot be edited here.
 - **Undo and redo** follow your edits, not the Copilot's, and stop at 40 steps; Ctrl+Z while something typed is still waiting to be saved is the browser's own undo of the typing.
 - A selection across paragraphs is made by dragging, Shift+click or Ctrl+A, and then only whole paragraphs can be formatted, deleted or copied; the browser's own text selection stays inside one paragraph.
 - **Tables:** no merged cells, column widths or cell shading in the editor; rows and columns cannot be added to a table that has merged cells or a table inside it.
-- Theme fonts and colours, table styles and numbering styles that come from a theme are not read, so such a document is drawn with fallbacks; the file itself is not changed by that.
+- Table styles are not read, so a table that gets its borders or shading from one is drawn plain; the file itself is not changed by that. Theme fonts and colours (with tint and shade) are read.
 - Changes already tracked inside the file (Word's Track Changes) are not shown: inserted text counts as text, deleted text is ignored.
 - Only `.docx`; `.doc` and `.odt` do not open.
 
@@ -57,6 +57,7 @@ The app runs in Sqiril's sandbox: it can read and write only the folders you gav
 ```bash
 npm install
 npm run check     # build the app into dist/ and run the tests
+npm run compat    # does LibreOffice open and draw what the app writes? needs soffice, pdftotext, pdfimages
 npm run e2e       # real Sqiril + headless Chrome; needs SQIRIL_REPO (a built Sqiril checkout) and CHROME
 ```
 

@@ -53,3 +53,19 @@ test('a style based on itself, or a missing one, does not loop or break', () => 
     { name: 'word/document.xml', data: `<w:document ${W}><w:body><w:p><w:pPr><w:pStyle w:val="A"/></w:pPr><w:r><w:t>x</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="B"/></w:pPr><w:r><w:t>y</w:t></w:r></w:p></w:body></w:document>` }]);
   const m = model(loop, { format: true }); assert.equal(m.paragraphs[0].runs[0].f.b, true); assert.deepEqual(m.paragraphs[1].runs[0].f, {});
 });
+
+test('a run that names a theme font or colour is drawn with the theme\'s', async () => {
+  const { zip } = await import('../src/office/office.js'); const { model } = await import('../src/office/docx.js');
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"', A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+  const theme = `<a:theme ${A}><a:themeElements><a:clrScheme><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2></a:clrScheme><a:fontScheme><a:majorFont><a:latin typeface="Calibri Light"/></a:majorFont><a:minorFont><a:latin typeface="Aptos"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>`;
+  const run = (rpr, t) => `<w:r><w:rPr>${rpr}</w:rPr><w:t>${t}</w:t></w:r>`;
+  const buf = zip([{ name: '[Content_Types].xml', data: '<Types/>' }, { name: 'word/theme/theme1.xml', data: theme },
+    { name: 'word/styles.xml', data: `<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>` },
+    { name: 'word/document.xml', data: `<w:document ${W}><w:body><w:p>${run('', 'plain')}${run('<w:rFonts w:asciiTheme="majorHAnsi"/><w:color w:val="auto" w:themeColor="accent1"/>', 'head')}${run('<w:color w:themeColor="accent1" w:themeShade="BF"/>', 'dark')}${run('<w:color w:themeColor="accent2" w:themeTint="99"/>', 'light')}${run('<w:rFonts w:ascii="Arial"/><w:color w:val="FF0000"/>', 'own')}</w:p></w:body></w:document>` }]);
+  const f = model(buf, { format: true }).paragraphs[0].runs.map((r) => r.f);
+  assert.equal(f[0].ff, 'Aptos'); // the document's default font is the theme's minor font
+  assert.deepEqual([f[1].ff, f[1].c], ['Calibri Light', '#4472c4']);
+  assert.equal(f[2].c, '#335593'); // accent1 at shade BF (74.9%)
+  assert.equal(f[3].c, '#f4b183'); // accent2 at tint 99 (60%)
+  assert.deepEqual([f[4].ff, f[4].c], ['Arial', '#FF0000']); // its own values win
+});

@@ -1,7 +1,7 @@
 // How a Word document looks, read from the file for the editor to draw: a paragraph's alignment, spacing, indents and borders; a run's font, size, colour and
-// emphasis; the page's size and margins. Word keeps this in three places that are layered: the document's defaults, the paragraph's and character's styles (which
+// emphasis; the page's size and margins; and the theme's fonts and colours, which a run can name instead of giving its own. Word keeps this in three places that are layered: the document's defaults, the paragraph's and character's styles (which
 // can be based on one another) and the direct formatting on the paragraph or run. This resolves the layers into plain values. Nothing here changes a file: it is
-// only for showing it. What it does not read (numbering definitions, theme fonts and colours, table styles, headers, footers) is left out, not guessed.
+// only for showing it. What it does not read (table styles, text boxes) is left out, not guessed.
 
 const TW = 20; // twips in a point
 const attrs = (s) => { const o = {}; for (const m of String(s).matchAll(/w:([\w]+)="([^"]*)"/g)) o[m[1]] = m[2]; return o; };
@@ -10,6 +10,26 @@ const on = (a) => !a || !/^(0|false|off|none)$/i.test(a.val ?? '');
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : undefined; };
 const pt = (v) => { const n = num(v); return n === undefined ? undefined : Math.round((n / TW) * 100) / 100; };
 const HEX = /^[0-9a-f]{6}$/i;
+
+/* ---------- the theme: fonts and colours that a run names ("minorHAnsi", "accent1") instead of giving ---------- */
+const THEME_COLOR = { text1: 'dk1', dark1: 'dk1', background1: 'lt1', light1: 'lt1', text2: 'dk2', dark2: 'dk2', background2: 'lt2', light2: 'lt2', accent1: 'accent1', accent2: 'accent2', accent3: 'accent3', accent4: 'accent4', accent5: 'accent5', accent6: 'accent6', hyperlink: 'hlink', followedHyperlink: 'folHlink' };
+const cur = { theme: { fonts: {}, colors: {} } };
+/** The theme's fonts (major, minor) and colours (dk1, lt1, accent1...) from word/theme/theme1.xml. */
+export function themeOf(xml) {
+  const t = String(xml || ''), fonts = {}, colors = {};
+  for (const k of ['major', 'minor']) { const f = new RegExp(`<a:${k}Font>\\s*<a:latin\\s+typeface="([^"]*)"`).exec(t)?.[1]; if (f) fonts[k] = f; }
+  for (const k of ['dk1', 'lt1', 'dk2', 'lt2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6', 'hlink', 'folHlink']) {
+    const m = new RegExp(`<a:${k}>\\s*<a:(?:srgbClr\\s+val="([0-9A-Fa-f]{6})"|sysClr\\s[^>]*lastClr="([0-9A-Fa-f]{6})")`).exec(t); if (m) colors[k] = (m[1] || m[2]).toLowerCase();
+  }
+  return { fonts, colors };
+}
+/** A theme colour with its tint (lighter) or shade (darker), both given by Word as two hex digits out of ff. */
+function themed(name, tint, shade) {
+  const base = cur.theme.colors[THEME_COLOR[name]]; if (!base) return undefined;
+  const ch = [0, 2, 4].map((i) => parseInt(base.slice(i, i + 2), 16));
+  const out = ch.map((c) => { let v = c; if (/^[0-9a-f]{2}$/i.test(shade || '')) v = v * parseInt(shade, 16) / 255; if (/^[0-9a-f]{2}$/i.test(tint || '')) v = 255 - (255 - v) * parseInt(tint, 16) / 255; return Math.max(0, Math.min(255, Math.round(v))); });
+  return `#${out.map((c) => c.toString(16).padStart(2, '0')).join('')}`;
+}
 const ALIGN = { center: 'center', right: 'right', end: 'right', both: 'justify', distribute: 'justify', left: 'left', start: 'left' };
 const HIGHLIGHT = { yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000', darkBlue: '#00008b', darkCyan: '#008b8b', darkGreen: '#006400', darkMagenta: '#8b008b', darkRed: '#8b0000', darkYellow: '#808000', darkGray: '#a9a9a9', lightGray: '#d3d3d3', black: '#000000' };
 
@@ -36,9 +56,10 @@ function pprProps(ppr) {
 /** The run properties present in a <w:rPr> (only those it sets; false means "explicitly off", which overrides a style). */
 function rprProps(rpr) {
   const o = {};
-  const ff = tag(rpr, 'rFonts'); if (ff && (ff.ascii || ff.hAnsi)) o.ff = ff.ascii || ff.hAnsi;
+  const ff = tag(rpr, 'rFonts');
+  if (ff) { const th = ff.asciiTheme || ff.hAnsiTheme; o.ff = ff.ascii || ff.hAnsi || (th && cur.theme.fonts[/^major/i.test(th) ? 'major' : 'minor']) || undefined; if (o.ff === undefined) delete o.ff; }
   const sz = num(tag(rpr, 'sz')?.val); if (sz) o.sz = sz / 2;
-  const c = tag(rpr, 'color'); if (c && HEX.test(c.val || '')) o.c = `#${c.val}`;
+  const c = tag(rpr, 'color'); if (c) { if (c.themeColor) { const t = themed(c.themeColor, c.themeTint, c.themeShade); if (t) o.c = t; } else if (HEX.test(c.val || '')) o.c = `#${c.val}`; }
   for (const [k, t] of [['b', 'b'], ['i', 'i'], ['st', 'strike'], ['caps', 'caps'], ['sc', 'smallCaps']]) { const a = tag(rpr, t); if (a) o[k] = on(a); }
   const u = tag(rpr, 'u'); if (u) o.u = on(u);
   const va = tag(rpr, 'vertAlign'); if (va) { o.sup = va.val === 'superscript'; o.sub = va.val === 'subscript'; }
@@ -49,7 +70,8 @@ function rprProps(rpr) {
 const merge = (...layers) => { const out = {}; for (const l of layers) for (const [k, v] of Object.entries(l || {})) out[k] = v; return out; };
 
 /** The document's styles, ready to resolve: { para(styleId), char(styleId), defaults }. */
-export function styleSheet(xml) {
+export function styleSheet(xml, themeXml) {
+  cur.theme = themeOf(themeXml);
   const text = String(xml || ''), styles = new Map();
   for (const m of text.matchAll(/<w:style\s([^>]*)>([\s\S]*?)<\/w:style>/g)) {
     const a = attrs(m[1]); if (!a.styleId) continue;
@@ -59,7 +81,7 @@ export function styleSheet(xml) {
   const defaults = { p: pprProps(/<w:pPrDefault>([\s\S]*?)<\/w:pPrDefault>/.exec(dd)?.[1] || ''), r: rprProps(/<w:rPrDefault>([\s\S]*?)<\/w:rPrDefault>/.exec(dd)?.[1] || '') };
   const chain = (id, kind) => { const out = []; for (let s = styles.get(id), n = 0; s && n < 12; s = styles.get(s.based), n++) out.unshift(s[kind]); return out; };
   const standard = [...styles.entries()].find(([, s]) => s.def && s.type === 'paragraph')?.[0];
-  return { defaults, para: (id) => merge(...chain(id || standard, 'p')), paraRun: (id) => merge(...chain(id || standard, 'r')), char: (id) => merge(...chain(id, 'r')) };
+  return { theme: cur.theme, defaults, para: (id) => merge(...chain(id || standard, 'p')), paraRun: (id) => merge(...chain(id || standard, 'r')), char: (id) => merge(...chain(id, 'r')) };
 }
 
 /** A paragraph's look from its XML: { al, sb, sa, ln, il, ir, fl, bd, bg, mk }, layers resolved (defaults, then its style, then what it sets itself). */
@@ -76,6 +98,7 @@ export function paraFormat(px, sheet, level) {
 /** A run's look from its <w:rPr> (or ''), with the paragraph's style under it: { ff, sz, c, b, i, u, st, caps, sc, sup, sub, hl } (only those that are on, a font, size or colour). */
 export function runFormat(rpr, px, sheet) {
   const style = tag(/<w:pPr>[\s\S]*?<\/w:pPr>/.exec(px)?.[0] || '', 'pStyle')?.val, rs = tag(rpr, 'rStyle')?.val;
+  cur.theme = sheet.theme || cur.theme;
   const f = merge(sheet.defaults.r, sheet.paraRun(style), rs ? sheet.char(rs) : {}, rprProps(rpr));
   const out = {};
   for (const k of ['ff', 'sz', 'c', 'hl']) if (f[k] !== undefined) out[k] = f[k];

@@ -92,3 +92,25 @@ export function resizePicture(px, index, width, textPt) {
   });
   return done ? out : null;
 }
+
+/** The paragraph with the description (alt text) of its `index`-th picture set; null when there is no such picture. */
+export function setAlt(px, index, alt) {
+  let seen = -1, done = false;
+  const out = px.replace(/<wp:(inline|anchor)\b[\s\S]*?<\/wp:\1>/g, (b) => {
+    if (!/<a:blip\b/.test(b) || ++seen !== index) return b;
+    done = true;
+    return b.replace(/<wp:docPr\b([^>]*?)(\/?)>/, (_, a, close) => `<wp:docPr${a.replace(/\s+descr="[^"]*"/, '')} descr="${esc(alt).slice(0, 500)}"${close}>`);
+  });
+  return done ? out : null;
+}
+
+/** The paragraph without its `index`-th picture (the run it was in goes too when nothing else is in it); the paragraph itself stays. Null when there is no such picture. */
+export function removePicture(px, index) {
+  let seen = -1, done = false;
+  const out = px.replace(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g, (run) => {
+    if (!/<w:drawing\b/.test(run)) return run;
+    const next = run.replace(/<mc:AlternateContent>[\s\S]*?<\/mc:AlternateContent>|<w:drawing\b[\s\S]*?<\/w:drawing>/g, (d) => (/<a:blip\b/.test(d) && ++seen === index ? (done = true, '') : d));
+    return next === run ? run : /<w:t[\s>]|<w:tab|<w:br|<w:drawing|<mc:AlternateContent|<w:pict/.test(next) ? next : '';
+  });
+  return done ? out : null;
+}

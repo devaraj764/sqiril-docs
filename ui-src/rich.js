@@ -132,9 +132,20 @@ export function setupRich(app) {
   function clearPic() { if (pic.i < 0) return; pic.i = -1; markPic(); }
   const resizePic = (width) => { if (pic.i < 0) return; const keep = { i: pic.i, k: pic.k }; return run([{ op: 'imagesize', paragraph: keep.i, index: keep.k, width: Math.round(width * 10) / 10 }], { then: () => selectPic(keep.i, keep.k) }); };
   function deletePic() {
-    if (pic.i < 0) return; const i = pic.i, p = para(i);
-    if (p?.text) { say('This picture shares its paragraph with text: delete the text first, or take the picture out in Word.', true); return; }
-    pic.i = -1; return run([{ op: 'delete', paragraph: i, picture: true }]);
+    if (pic.i < 0) return; const i = pic.i, k = pic.k, p = para(i);
+    pic.i = -1;
+    // a paragraph that holds only this picture goes with it; one with text or other pictures keeps them
+    return run([p?.text || (p?.pics?.length || 0) > 1 ? { op: 'imagedelete', paragraph: i, index: k } : { op: 'delete', paragraph: i, picture: true }]);
+  }
+  function altText(anchor) {
+    if (pic.i < 0) return; const keep = { i: pic.i, k: pic.k };
+    bar.popover(anchor, (p) => {
+      const input = el('input', { type: 'text', placeholder: 'Describe the picture for people who cannot see it', value: picInfo()?.alt || '', className: 'urlbox' }); input.setAttribute('aria-label', 'Picture description');
+      const apply = () => { bar.close(); run([{ op: 'imagealt', paragraph: keep.i, index: keep.k, alt: input.value.trim() }], { then: () => selectPic(keep.i, keep.k) }); };
+      const go = el('button', { type: 'button', className: 'wide', textContent: 'Save description' }); go.onclick = apply;
+      input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); apply(); } };
+      p.append(input, go); queueMicrotask(() => input.focus());
+    });
   }
   /** The picture as base64, brought down to a size that fits when it is a big photo. */
   async function prepare(file) {
@@ -166,7 +177,8 @@ export function setupRich(app) {
   tbar.append(el('span', { className: 'muted', textContent: 'Table' }), tbtn('Row above', 'tablerow', 'above'), tbtn('Row below', 'tablerow', 'below'), tbtn('Delete row', 'tablerow', 'delete'), tbtn('Column left', 'tablecol', 'left'), tbtn('Column right', 'tablecol', 'right'), tbtn('Delete column', 'tablecol', 'delete'), tbtn('Delete table', 'tabledelete'));
   tools.append(tbar);
   const pbtn = (label, f) => { const b = el('button', { type: 'button', className: 'quiet small', textContent: label }); b.onmousedown = (e) => e.preventDefault(); b.onclick = f; return b; };
-  pbar.append(el('span', { className: 'muted', textContent: 'Picture' }), ...[25, 50, 75, 100].map((n) => pbtn(`${n}%`, () => resizePic(textPt() * n / 100))), pbtn('Smaller', () => resizePic((picInfo()?.w || 100) * 0.8)), pbtn('Larger', () => resizePic((picInfo()?.w || 100) * 1.25)), pbtn('Delete picture', deletePic));
+  const altBtn = pbtn('Description…', () => altText(altBtn));
+  pbar.append(el('span', { className: 'muted', textContent: 'Picture' }), ...[25, 50, 75, 100].map((n) => pbtn(`${n}%`, () => resizePic(textPt() * n / 100))), pbtn('Smaller', () => resizePic((picInfo()?.w || 100) * 0.8)), pbtn('Larger', () => resizePic((picInfo()?.w || 100) * 1.25)), altBtn, pbtn('Delete picture', deletePic));
   tools.append(pbar);
 
   /* ---- paragraphs selected together: shift-click, or Ctrl+A ---- */
