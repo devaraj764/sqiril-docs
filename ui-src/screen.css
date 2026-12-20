@@ -60,3 +60,27 @@ select { font: inherit; font-size: 12px; color: inherit; background: none; borde
 #page.fmt .para:focus { background: rgba(26, 111, 209, .07); } #page.fmt .docTable { table-layout: auto; font-size: inherit; margin: 4pt 0; } #page.fmt .docTable td { border-color: #bbb; }
 #page.fmt .para.hl { background: rgba(232, 180, 0, .28); box-shadow: -4px 0 0 #e8b400; }
 #book:has(#page.fmt) { overflow: auto; }
+
+/* the formatting bar, its menus, the table tools and the find bar */
+.tools2 { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
+.fbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 5px 10px; }
+.fbar .sep { width: 1px; height: 20px; background: var(--line); margin: 0 5px; }
+.fbar .tb { min-width: 30px; height: 30px; padding: 0 6px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text); font: 600 14px system-ui, sans-serif; cursor: pointer; position: relative; }
+.fbar .tb:hover { background: color-mix(in srgb, var(--text) 8%, transparent); } .fbar .tb.on { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.fbar .tb.text span { font-weight: 500; } .fbar .tb .swatch { position: absolute; left: 7px; right: 7px; bottom: 3px; height: 3px; border-radius: 1px; } .fbar .hlg { padding: 0 2px; background: #fff2a8; color: #000; border-radius: 2px; font-size: 12px; }
+.fbar .sel, .fbar .size { height: 30px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: 13px system-ui, sans-serif; padding: 0 6px; }
+.fbar .sel.font { width: 140px; } .fbar .sel.narrow { width: 82px; } .fbar .size { width: 44px; text-align: center; }
+.pop { position: fixed; z-index: 20; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, .28); padding: 8px; display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
+.pop .row { display: flex; gap: 3px; } .pop .cell { width: 20px; height: 20px; border: 1px solid rgba(0, 0, 0, .25); border-radius: 3px; padding: 0; cursor: pointer; } .pop .cell:hover { outline: 2px solid var(--accent); }
+.pop .wide { text-align: left; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: 13px system-ui, sans-serif; cursor: pointer; } .pop .wide:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.pop .custom { font: 13px system-ui, sans-serif; display: flex; align-items: center; gap: 6px; padding: 4px 8px; } .pop .cap { font: 12px system-ui, sans-serif; color: var(--muted); padding: 2px 4px; }
+.pop .grid { display: grid; grid-template-columns: repeat(8, 18px); gap: 2px; padding: 0 4px 6px; } .pop .gc { width: 18px; height: 18px; padding: 0; border: 1px solid var(--line); border-radius: 2px; background: transparent; cursor: pointer; } .pop .gc.on { background: var(--accent); border-color: var(--accent); }
+.pop .urlbox { width: 260px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: 13px system-ui, sans-serif; }
+.tbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 3px 12px 6px; font: 12px system-ui, sans-serif; } .tbar .small, .findbar .small { padding: 3px 8px; font-size: 12px; }
+.findbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--bg); }
+.findbar input[type=search], .findbar input[type=text] { width: 170px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); font: 13px system-ui, sans-serif; } .findbar .case { font: 12px system-ui, sans-serif; color: var(--muted); }
+.words { font: 12px system-ui, sans-serif; margin-right: 8px; white-space: nowrap; }
+/* inside the page: the label of a list item, a link, a page break, paragraphs picked together, found text */
+#page.fmt .para.li::after { content: none; } #page.fmt .para[data-lbl]::before, #page.fmt .para.empty[data-lbl]::before { content: attr(data-lbl); display: inline-block; width: var(--lh, 18pt); text-indent: 0; color: inherit; pointer-events: none; user-select: none; }
+#page.fmt .para.lnk, #page .lnk { cursor: text; } #page.fmt .para.pb { min-height: 0; border-top: 1px dashed #9a9aa5; margin: 14pt 0; color: #6b6b73; font: 11px system-ui, sans-serif; text-align: center; text-indent: 0; } #page.fmt .para.pb::before { content: 'Page break'; background: #fff; padding: 0 8px; position: relative; top: -8px; }
+#page .para.sel { background: rgba(26, 111, 209, .22); } ::highlight(find) { background: #ffe58a; color: #000; } ::highlight(findcur) { background: #ff9a3c; color: #000; }

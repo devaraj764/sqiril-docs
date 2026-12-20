@@ -2,14 +2,14 @@
 // app's tools only, through src/sdk/screen.js. It never writes a file itself: your typing goes to doc_save_edits, the Copilot's changes to doc_apply.
 import { connect } from '../src/sdk/screen.js';
 import { ago, cleanName, dirOf, folders as foldersOf, select, sizeLabel } from './explorer.js';
+import { setupRich } from './rich.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k of kids) e.append(k); return e; };
 const POLL_MS = 2000, SAVE_MS = 900;
-const STYLE_OF = { title: 'title', h1: 'heading1', h2: 'heading2', h3: 'heading3', h4: 'heading4' };
 
 const state = { sqiril: null, file: null, mtime: 0, paras: [], base: new Map(), dirty: new Map(), saving: false, turns: [], busy: false, lastTurns: -1, sideOpen: false };
-let saveTimer;
+let saveTimer, rich = null;
 
 const say = (text, bad = false) => { const s = $('status'); s.textContent = text; s.className = bad ? 'status bad' : 'status'; };
 const call = (tool, args) => state.sqiril.call(tool, args);
@@ -41,7 +41,7 @@ function paintList() {
 
 async function showList() {
   state.file = null; stopWatching();
-  $('book').hidden = true; $('side').hidden = true; $('changesBtn').hidden = true; $('style').hidden = true; $('picker').hidden = false; $('title').textContent = 'Docs'; say(''); $('back').hidden = true; $('cut').hidden = true;
+  $('book').hidden = true; $('side').hidden = true; $('changesBtn').hidden = true; rich?.show(false); $('picker').hidden = false; $('title').textContent = 'Docs'; say(''); $('back').hidden = true; $('cut').hidden = true;
   $('files').replaceChildren(el('p', { className: 'muted empty', textContent: 'Looking for Word files…' }));
   try {
     const { files, more } = await callJson('docs_list', {});
@@ -79,9 +79,12 @@ function paraStyle(fm, empty) {
 function paragraphEl(p, marked) {
   const d = el('div', { className: `${kindClass(p)}${marked.has(p.i) ? ' hl' : ''}${p.text ? '' : ' empty'}` });
   d.dataset.i = String(p.i); d.dataset.hint = p.img ? 'Picture' : 'Type here';
-  if (p.fmt) { d.style.cssText = paraStyle(p.fmt, !p.text); for (const r of p.runs) d.append(el('span', { textContent: r.text, style: runStyle(r.f) })); }
+  if (p.fmt) { d.style.cssText = paraStyle(p.fmt, !p.text); for (const r of p.runs) d.append(el(r.lk ? 'a' : 'span', { textContent: r.text, style: runStyle(r.f), ...(r.lk ? { className: 'lnk', title: r.lk } : {}) })); }
   else for (const r of p.runs) { let n = document.createTextNode(r.text); if (r.u) n = el('u', {}, n); if (r.i) n = el('i', {}, n); if (r.b) n = el('b', {}, n); d.append(n); }
+  if (p.lbl !== undefined) { d.dataset.lbl = p.lbl; d.style.setProperty('--lh', `${p.fmt?.lh || 18}pt`); }
+  if (p.pb) { d.classList.add('pb'); d.dataset.hint = 'Page break'; }
   if (p.img && !p.text) { d.textContent = '[Picture]'; d.classList.add('img'); d.contentEditable = 'false'; d.classList.remove('empty'); }
+  else if (p.pb && !p.text) { d.contentEditable = 'false'; d.classList.remove('empty'); }
   else d.contentEditable = 'plaintext-only';
   d.spellcheck = true;
   return d;
@@ -147,7 +150,7 @@ async function loadFile(path, { keepPlace = true } = {}) {
   state.turns = turns; state.mtime = load.mtimeMs; state.file = { path: load.path, name: load.name }; state.paras = load.paragraphs;
   state.base = new Map(load.paragraphs.map((p) => [p.i, p.text])); state.dirty.clear();
   const marked = new Set(turns.flatMap((t) => t.changes.filter((c) => c.type !== 'removed').map((c) => c.i)));
-  renderDoc(load, marked);
+  renderDoc(load, marked); rich?.mark(); rich?.refresh();
   book.scrollTop = top;
   if (at && paraEl(at.i)) focusAt(at.i, at.offset);
   renderChanges();
@@ -155,7 +158,7 @@ async function loadFile(path, { keepPlace = true } = {}) {
 
 async function openFile(path, shownName) {
   $('picker').hidden = true; $('book').hidden = false; say('Opening…'); $('back').hidden = false; state.lastTurns = -1; state.sideOpen = false;
-  try { await loadFile(path, { keepPlace: false }); $('title').textContent = shownName || state.file.name; $('style').hidden = false; say('Saved'); startWatching(); }
+  try { await loadFile(path, { keepPlace: false }); $('title').textContent = shownName || state.file.name; rich?.show(true); say('Saved'); startWatching(); }
   catch (e) { say(String(e.message || e), true); showList(); }
 }
 
@@ -215,11 +218,7 @@ async function onKey(e) {
   }
 }
 
-function onFocus(e) {
-  const d = e.target.closest?.('.para'); if (!d) return;
-  const p = state.paras.find((x) => x.i === Number(d.dataset.i));
-  $('style').value = STYLE_OF[p?.k] || 'normal';
-}
+function onFocus(e) { if (e.target.closest?.('.para')) rich?.refresh(); }
 
 // ---- the Copilot's changes: noticed by looking at the file's time every few seconds ------------------------------------------------------------
 let poll;
@@ -255,7 +254,8 @@ function renderChanges() {
     card.append(el('h3', { textContent: t.label || 'A change by the Copilot' }), el('p', { className: 'muted', textContent: `${new Date(t.at).toLocaleTimeString()} · ${n} ${n === 1 ? 'paragraph' : 'paragraphs'}` }));
     const ul = el('ul');
     for (const c of t.changes.slice(0, 8)) {
-      if (c.type === 'changed') ul.append(el('li', {}, el('span', { className: 'was', textContent: short(c.before, 80) }), ' → ', el('span', { textContent: short(c.after, 80) })));
+      if (c.type === 'changed' && c.format) ul.append(el('li', {}, el('span', { textContent: short(c.after, 80) }), el('i', { className: 'muted', textContent: ' · formatting changed' })));
+      else if (c.type === 'changed') ul.append(el('li', {}, el('span', { className: 'was', textContent: short(c.before, 80) }), ' → ', el('span', { textContent: short(c.after, 80) })));
       else if (c.type === 'added') ul.append(el('li', { className: 'add' }, el('b', { textContent: 'Added ' }), short(c.after)));
       else ul.append(el('li', { className: 'rem' }, el('b', { textContent: 'Removed ' }), short(c.before)));
     }
@@ -281,12 +281,7 @@ async function main() {
   document.documentElement.classList.toggle('dark', state.sqiril.dark);
   const page = $('page');
   page.addEventListener('input', onInput); page.addEventListener('keydown', onKey); page.addEventListener('focusin', onFocus);
-  $('style').onchange = async (e) => {
-    const d = document.activeElement?.closest?.('.para') || (getSelection().anchorNode && getSelection().anchorNode.parentElement?.closest?.('.para'));
-    if (!d || !state.file) return;
-    const i = Number(d.dataset.i), at = caret(d)?.start ?? 0;
-    state.busy = true; try { if (await send([{ op: 'style', paragraph: i, style: e.target.value }], { reload: true })) focusAt(i, at); } finally { state.busy = false; }
-  };
+  rich = setupRich({ state, $, el, send, say, paraEl, focusAt });
   window.addEventListener('resize', fitPage);
   $('back').onclick = async () => { clearTimeout(saveTimer); await save(); showList(); };
   $('changesBtn').onclick = () => { state.sideOpen = !state.sideOpen; syncSide(); };
@@ -294,7 +289,7 @@ async function main() {
   $('search').onkeydown = (e) => { if (e.key === 'Enter') { const first = select(ex.files, ex)[0]; if (first) openFile(first.path, cleanName(first)); } else if (e.key === 'Escape' && ex.q) { ex.q = ''; e.target.value = ''; paintList(); } };
   $('sort').onchange = (e) => { ex.sort = e.target.value; paintList(); };
   window.addEventListener('beforeunload', () => { if (state.dirty.size) save(); });
-  if (new URLSearchParams(location.search).has('test')) window.__docs = { state, save, loadFile, openFile, focusAt };
+  if (new URLSearchParams(location.search).has('test')) window.__docs = { state, save, loadFile, openFile, focusAt, get rich() { return rich; } };
   // Opened from Sqiril's Files page with a file: open that one straight away; otherwise show the list.
   if (state.sqiril.file) { await openFile(state.sqiril.file.path, state.sqiril.file.name); return; }
   showList();

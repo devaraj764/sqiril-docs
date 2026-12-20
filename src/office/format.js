@@ -42,7 +42,8 @@ function rprProps(rpr) {
   for (const [k, t] of [['b', 'b'], ['i', 'i'], ['st', 'strike'], ['caps', 'caps'], ['sc', 'smallCaps']]) { const a = tag(rpr, t); if (a) o[k] = on(a); }
   const u = tag(rpr, 'u'); if (u) o.u = on(u);
   const va = tag(rpr, 'vertAlign'); if (va) { o.sup = va.val === 'superscript'; o.sub = va.val === 'subscript'; }
-  const hl = tag(rpr, 'highlight'); if (hl && HIGHLIGHT[hl.val]) o.hl = HIGHLIGHT[hl.val];
+  const hl = tag(rpr, 'highlight'), shd = tag(rpr, 'shd');
+  if (hl && HIGHLIGHT[hl.val]) o.hl = HIGHLIGHT[hl.val]; else if (shd && HEX.test(shd.fill || '')) o.hl = `#${shd.fill}`;
   return o;
 }
 const merge = (...layers) => { const out = {}; for (const l of layers) for (const [k, v] of Object.entries(l || {})) out[k] = v; return out; };
@@ -62,9 +63,9 @@ export function styleSheet(xml) {
 }
 
 /** A paragraph's look from its XML: { al, sb, sa, ln, il, ir, fl, bd, bg, mk }, layers resolved (defaults, then its style, then what it sets itself). */
-export function paraFormat(px, sheet) {
+export function paraFormat(px, sheet, level) {
   const ppr = /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(px)?.[0] || '', style = tag(ppr, 'pStyle')?.val;
-  const f = merge(sheet.defaults.p, sheet.para(style), pprProps(ppr));
+  const f = merge(sheet.defaults.p, sheet.para(style), level ? { il: level.il, fl: level.fl } : {}, pprProps(ppr)); // a list level's indent sits between the style's and the paragraph's own
   const out = {};
   for (const k of ['al', 'il', 'ir', 'fl', 'bd', 'bg', 'mk']) if (f[k] !== undefined && !(f[k] === 0 && k !== 'fl')) out[k] = f[k];
   out.sb = f.sb ?? 0; out.sa = f.sa ?? 0;
@@ -88,4 +89,41 @@ export function pageOf(xml) {
   const sz = tag(last, 'pgSz'), mar = tag(last, 'pgMar'); if (!sz || !pt(sz.w) || !pt(sz.h)) return null;
   const w = pt(sz.w), h = pt(sz.h), landscape = sz.orient === 'landscape' && w < h;
   return { w: landscape ? h : w, h: landscape ? w : h, ml: pt(mar?.left) ?? 72, mr: pt(mar?.right) ?? 72, mt: pt(mar?.top) ?? 72, mb: pt(mar?.bottom) ?? 72 };
+}
+
+/* ---------- lists ---------- */
+
+const PUA = { 0xf0b7: '\u2022', 0xf0a7: '\u25aa', 0xf0d8: '\u25b8', 0xf076: '\u2756', 0xf0fc: '\u2713' };
+const letters = (n, upper) => { let s = ''; for (let k = n; k > 0; k = Math.floor((k - 1) / 26)) s = String.fromCharCode(97 + ((k - 1) % 26)) + s; return upper ? s.toUpperCase() : s; };
+const roman = (n, upper) => { let s = ''; for (const [v, r] of [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]) while (n >= v) { s += r; n -= v; } return upper ? s.toUpperCase() : s; };
+const counted = (fmt, n) => (fmt === 'lowerLetter' ? letters(n) : fmt === 'upperLetter' ? letters(n, true) : fmt === 'lowerRoman' ? roman(n) : fmt === 'upperRoman' ? roman(n, true) : fmt === 'decimalZero' ? String(n).padStart(2, '0') : String(n));
+
+/** The numbering definitions (word/numbering.xml): for a list item, its level's look and its label as counted along the document. */
+export function numberingSheet(xml) {
+  const text = String(xml || ''), abs = new Map(), nums = new Map();
+  for (const m of text.matchAll(/<w:abstractNum\s[^>]*w:abstractNumId="(\d+)"[^>]*>([\s\S]*?)<\/w:abstractNum>/g)) {
+    const lv = new Map();
+    for (const l of m[2].matchAll(/<w:lvl\s[^>]*w:ilvl="(\d+)"[^>]*>([\s\S]*?)<\/w:lvl>/g)) {
+      const ind = tag(/<w:pPr>[\s\S]*?<\/w:pPr>/.exec(l[2])?.[0] || '', 'ind') || {}, left = pt(ind.left ?? ind.start), hang = pt(ind.hanging), first = pt(ind.firstLine);
+      lv.set(Number(l[1]), { fmt: tag(l[2], 'numFmt')?.val || 'decimal', text: tag(l[2], 'lvlText')?.val ?? '', start: num(tag(l[2], 'start')?.val) ?? 1, il: left, fl: hang !== undefined ? -hang : first });
+    }
+    abs.set(Number(m[1]), lv);
+  }
+  for (const m of text.matchAll(/<w:num\s[^>]*w:numId="(\d+)"[^>]*>([\s\S]*?)<\/w:num>/g)) {
+    const over = new Map(); for (const o of m[2].matchAll(/<w:lvlOverride\s[^>]*w:ilvl="(\d+)"[^>]*>([\s\S]*?)<\/w:lvlOverride>/g)) { const s = num(tag(o[2], 'startOverride')?.val); if (s !== undefined) over.set(Number(o[1]), s); }
+    nums.set(Number(m[1]), { abs: Number(tag(m[2], 'abstractNumId')?.val), over });
+  }
+  const counters = new Map();
+  const level = (id, l) => { const n = nums.get(id), d = abs.get(n?.abs)?.get(l); return d ? { ...d, start: n.over.get(l) ?? d.start } : null; };
+  return {
+    level,
+    /** The label of the next item at this level of this list ("1.", "b)", a bullet), counting as it goes. */
+    next(id, l) {
+      const d = level(id, l); if (!d) return null;
+      if (d.fmt === 'bullet' || d.fmt === 'none') { const c = d.text.codePointAt(0); return d.fmt === 'none' ? '' : PUA[c] || (c >= 0xf000 && c <= 0xf0ff ? '\u2022' : d.text || '\u2022'); }
+      const have = counters.get(id) || []; counters.set(id, have);
+      have[l] = (have[l] ?? d.start - 1) + 1; have.length = l + 1;
+      return d.text.replace(/%([1-9])/g, (_, k) => { const lv = level(id, k - 1); return counted(lv?.fmt, have[k - 1] ?? lv?.start ?? 1); });
+    },
+  };
 }

@@ -6,7 +6,7 @@ A Word document editor app for [Sqiril Copilot](https://github.com/devaraj764/Sq
 
 The Copilot reads and changes the text of `.docx` files in the folders you chose, using this app's tools. You open the same file in the editor (the app's screen) and see:
 
-- the document as it is: headings, lists, bold, italic, underline, and tables;
+- the document as the file says it looks: fonts, sizes, colours, alignment, spacing, borders, lists, links and tables, on a page of its size;
 - the Copilot's changes marked in the text, with the old and new wording in a panel, and **Keep** or **Undo** for each change (Undo puts the file back exactly as it was);
 - your own typing saved into the same file a moment after you stop.
 
@@ -15,15 +15,19 @@ The Copilot reads and changes the text of `.docx` files in the folders you chose
 ## In the editor
 
 - Type in any paragraph. **Enter** splits it at the caret (the second half becomes a new paragraph like it); **Backspace** at the start joins it to the one before; **Shift+Enter** makes a new line inside a paragraph.
-- The style box in the top bar turns the paragraph you are in into a heading, a title or normal text.
-- Search and sort the file list, and narrow it to a folder.
+- **A formatting bar** like the one in Google Docs: paragraph style, font, size, bold, italic, underline, strikethrough, text and highlight colour, alignment, line spacing, bulleted and numbered lists, indent, link, Insert (table, horizontal line, page break) and clear formatting. Ctrl+B, Ctrl+I, Ctrl+U and Ctrl+K work too.
+- Select words and press a button: the change is written into the file's own XML (the run is split around the words, both halves keeping what they had) and the page shows the file as it is after. With only a caret in a word, the word is formatted.
+- **Shift+click** picks several paragraphs (Ctrl+A picks them all): the paragraph buttons, the style box and the character buttons apply to every one of them whole.
+- **Tables:** Insert > Table adds one; while the caret is in a table, Row above or below, Column left or right and Delete row, column or table appear under the bar.
+- **Find and replace** (Ctrl+F): matches are counted and highlighted, Replace changes the current one and Replace all every one; the formatting around them is kept.
+- A word count, and search and sort in the file list, narrowed to a folder.
 
 ## Tools for the Copilot
 
 | Tool | What it does |
 | --- | --- |
 | `doc_read` | the document as numbered paragraphs (`[3] (Heading 1) text`), whole or a part |
-| `doc_apply` | `set`, `replace`, `insert`, `delete` or `style` edits, in place, undoable |
+| `doc_apply` | text edits (`set`, `replace`, `insert`, `delete`, `style`) and look edits (`format` a word's font, size, colour, bold…; `paragraph` alignment, spacing, indent; `list`; `link`; `pagebreak`, `hr`, `table`, `tablerow`, `tablecol`, `tabledelete`), in place, undoable |
 | `doc_changes`, `doc_undo`, `doc_keep` | review the Copilot's changes |
 | `docs_list`, `doc_load`, `doc_version`, `doc_save_edits` | what the editor screen uses |
 
@@ -31,9 +35,11 @@ Paragraph numbers in one `doc_apply` call always mean the paragraphs as they wer
 
 ## What it does not do yet
 
-- Formatting you apply in the editor (bold, colours, fonts) is not saved; the Copilot cannot format text either. Only text, headings and lists structure are.
-- It does not show pictures, headers, footers, footnotes or text boxes, and does not change them.
-- Tables: the text of cells can be edited, but rows and columns cannot be added or removed.
+- **Undo and redo** inside the editor: Ctrl+Z works while you type in a paragraph, but a change from a button is not undone by it. (The Copilot's changes can be undone from the panel.)
+- **Pictures:** they are kept and shown as a `[Picture]` marker, but not displayed, inserted or resized. Headers, footers, footnotes, comments and text boxes are not shown or changed.
+- **Selecting across paragraphs by dragging** is not possible (each paragraph is its own box): use Shift+click. Deleting or cutting several selected paragraphs is not supported.
+- **Tables:** no merged cells, column widths or cell shading in the editor; rows and columns cannot be added to a table that has merged cells or a table inside it.
+- Theme fonts and colours, table styles and numbering styles that come from a theme are not read, so such a document is drawn with fallbacks; the file itself is not changed by that.
 - Changes already tracked inside the file (Word's Track Changes) are not shown: inserted text counts as text, deleted text is ignored.
 - Only `.docx`; `.doc` and `.odt` do not open.
 

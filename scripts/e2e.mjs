@@ -48,6 +48,14 @@ const STYLED = zip([
     + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="567" w:right="600" w:bottom="567" w:left="600"/></w:sectPr></w:body></w:document>' },
 ]);
 fs.writeFileSync(path.join(docs, 'styled.docx'), STYLED);
+const rich = path.join(docs, 'rich.docx');
+fs.writeFileSync(rich, zip([
+  { name: '[Content_Types].xml', data: '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="x"/></Types>' },
+  { name: 'word/_rels/document.xml.rels', data: '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>' },
+  { name: 'word/document.xml', data: `<?xml version="1.0"?><w:document ${W} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>`
+    + ['Quarterly report', 'Revenue grew in March and April.', 'We will celebrate on Friday.', 'Costs stayed flat.', 'Thanks everyone'].map((t) => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`).join('')
+    + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>' },
+]));
 fs.mkdirSync(path.join(docs, 'Archive')); fs.writeFileSync(path.join(docs, 'Archive', 'old-plan.docx'), make());
 const original = fs.readFileSync(docx);
 
@@ -78,7 +86,7 @@ try {
   const frame = await frameEl.contentFrame();
   await frame.waitForSelector('.file', { timeout: 20000 });
   const listed = await frame.$$eval('.file b', (n) => n.map((x) => x.textContent));
-  ok('the file list shows the Word files', listed.includes('plan.docx') && listed.includes('old-plan.docx') && listed.includes('styled.docx'), JSON.stringify(listed));
+  ok('the file list shows the Word files', listed.includes('plan.docx') && listed.includes('old-plan.docx') && listed.includes('styled.docx') && listed.includes('rich.docx'), JSON.stringify(listed));
   await frame.evaluate(() => [...document.querySelectorAll('.file')].find((b) => b.querySelector('b').textContent === 'plan.docx').click());
   await frame.waitForSelector('#page .para', { timeout: 20000 });
   ok('the editor opens the file', (await frame.$eval('#title', (e) => e.textContent)) === 'plan.docx');
@@ -107,9 +115,9 @@ try {
   ok('Backspace at the start joins it back', /^\[0\] \(Heading 1\) Launch plan\n/.test(await read()), (await read()).split('\n').slice(0, 2).join(' | '));
 
   // the style box
-  await (await para(1)).click(); await frame.select('#style', 'heading2'); await sleep(1800);
+  await (await para(1)).click(); await frame.select('.fbar [data-key="style"]', 'heading2'); await sleep(1800);
   ok('the style box turns a paragraph into a heading', /\[1\] \(Heading 2\) We start/.test(await read()), (await read()).split('\n')[1]);
-  await frame.select('#style', 'normal'); await sleep(1800);
+  await frame.select('.fbar [data-key="style"]', 'normal'); await sleep(1800);
   ok('and back to normal', /\[1\] We start/.test(await read()));
 
   // the Copilot's tool changes the file: the editor notices, marks the paragraph, shows the change; Undo and Keep
@@ -149,6 +157,58 @@ try {
   await frame.screenshot?.({ path: path.join(OUT, '3-styled.png') }).catch(() => {}); await page.screenshot({ path: path.join(OUT, '3-styled.png') });
   await (await frame.$('#page .para[data-i="3"]')).click(); await page.keyboard.type(' more'); await sleep(2200);
   ok('typing in a styled document is still saved', /\[3\] Closing words\. more|\[3\] .* more/.test((await call('doc_read', { path: path.join(docs, 'styled.docx') }))), await call('doc_read', { path: path.join(docs, 'styled.docx') }));
+
+  // the formatting bar: select words, press buttons, and the file changes; what is on the screen is the file as it is after
+  await frame.click('#back'); await frame.waitForSelector('.file', { timeout: 10000 });
+  await frame.evaluate(() => [...document.querySelectorAll('.file')].find((b) => b.querySelector('b').textContent === 'rich.docx').click());
+  await frame.waitForSelector('#page .para[data-i="4"]', { timeout: 20000 });
+  const doc = () => unzip(fs.readFileSync(rich), () => true)['word/document.xml'].toString(), part = (n) => unzip(fs.readFileSync(rich), () => true)[n]?.toString() ?? '';
+  const pick = (i, from, to) => frame.evaluate((i, from, to) => {
+    const d = document.querySelector(`#page .para[data-i="${i}"]`); d.focus(); const w = document.createTreeWalker(d, NodeFilter.SHOW_TEXT); let left = [from, to], at = [null, 0, null, 0], n, acc = 0;
+    while ((n = w.nextNode())) { for (const [k, v] of [[0, from], [2, to]]) if (!at[k] && v >= acc && v <= acc + n.length) { at[k] = n; at[k + 1] = v - acc; } acc += n.length; }
+    const r = document.createRange(); r.setStart(at[0], at[1]); r.setEnd(at[2], at[3]); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+  }, i, from, to);
+  const bar = (key) => `.fbar [data-key="${key}"]`, settle = () => sleep(1300);
+  await pick(1, 0, 7); await frame.click(bar('b')); await settle();
+  ok('Bold makes the selected word bold in the file, and only it', /<w:rPr><w:b\/><w:bCs\/><\/w:rPr><w:t[^>]*>Revenue<\/w:t>/.test(doc()) && !(doc().match(/<w:r>(?:(?!<\/w:r>)[^])*<\/w:r>/g) || []).find((r) => r.includes(' grew in')).includes('<w:b/>'), doc().slice(doc().indexOf('Revenue') - 120, doc().indexOf('Revenue') + 20));
+  ok('the Bold button shows it is on, and the word is still selected', await frame.$eval(bar('b'), (b) => b.classList.contains('on')) && await frame.evaluate(() => getSelection().toString() === 'Revenue'));
+  await page.keyboard.down('Control'); await page.keyboard.press('b'); await page.keyboard.up('Control'); await settle();
+  ok('Ctrl+B turns it off again', /<w:b w:val="0"\/>[^]*?<w:t[^>]*>Revenue/.test(doc()));
+  await pick(1, 8, 12); await frame.select(bar('ff'), 'Georgia'); await settle();
+  ok('a font from the list is written to the file', /<w:rFonts w:ascii="Georgia" w:hAnsi="Georgia"[^>]*\/>[^]*?<w:t[^>]*>grew/.test(doc()));
+  await pick(1, 16, 21); await frame.click(bar('sz'), { clickCount: 3 }); await page.keyboard.type('20'); await page.keyboard.press('Enter'); await settle();
+  ok('a size typed in the size box is written in half-points', /<w:sz w:val="40"\/>[^]*?<w:t[^>]*>March/.test(doc()));
+  await pick(1, 26, 31); await frame.click(bar('c')); await frame.click('.pop .cell[title="#ff0000"]'); await settle();
+  ok('a colour from the palette is written to the file', /<w:color w:val="FF0000"\/>[^]*?<w:t[^>]*>April/.test(doc()));
+  await (await frame.$('#page .para[data-i="2"]')).click(); await frame.click(bar('al-center')); await settle();
+  ok('Align centre is written to the paragraph and shown', /<w:jc w:val="center"\/>/.test(doc()) && await frame.$eval('#page .para[data-i="2"]', (e) => getComputedStyle(e).textAlign) === 'center');
+  await (await frame.$('#page .para[data-i="3"]')).click(); await frame.click(bar('bullets')); await settle();
+  const lbl = await frame.$eval('#page .para[data-i="3"]', (e) => e.dataset.lbl);
+  ok('Bullets make a list item: numbering is added to the package and the bullet is shown', /<w:numId w:val="\d+"\/>/.test(doc()) && part('word/numbering.xml').includes('w:numFmt w:val="bullet"') && part('[Content_Types].xml').includes('numbering') && lbl === '\u2022', String(lbl));
+  await frame.click(bar('bullets')); await settle();
+  ok('pressing Bullets again takes it away', !/<w:numPr>/.test(doc()));
+  await pick(2, 8, 17); await page.keyboard.down('Control'); await page.keyboard.press('k'); await page.keyboard.up('Control'); await frame.waitForSelector('.pop .urlbox'); await page.keyboard.type('example.com/plan'); await page.keyboard.press('Enter'); await settle();
+  const href = await frame.$eval('#page a.lnk', (a) => a.title).catch(() => '');
+  ok('Ctrl+K makes a link: it is in the file and shown as one', href === 'https://example.com/plan' && /<w:hyperlink r:id="rId\d+"/.test(doc()) && /Target="https:\/\/example.com\/plan" TargetMode="External"/.test(part('word/_rels/document.xml.rels')), href);
+  await page.keyboard.down('Control'); await page.keyboard.press('f'); await page.keyboard.up('Control'); await frame.waitForSelector('#findbar:not([hidden])');
+  await page.keyboard.type('flat'); await sleep(300); const found = await frame.$eval('#fcount', (e) => e.textContent);
+  await frame.click('#fr'); await page.keyboard.type('stable'); await frame.click('#frall'); await settle();
+  ok('Find counts the matches and Replace all changes the file, keeping the formatting around', found === '1 of 1' && /Costs stayed stable\./.test(await call('doc_read', { path: rich })), found);
+  await frame.click('#fclose');
+  ok('the word count is shown', /^\d+ words$/.test(await frame.$eval('#words', (e) => e.textContent)));
+  await (await frame.$('#page .para[data-i="1"]')).click(); await page.keyboard.down('Shift'); await (await frame.$('#page .para[data-i="3"]')).click(); await page.keyboard.up('Shift');
+  const selected = await frame.$$eval('#page .para.sel', (a) => a.length); await frame.click(bar('al-right')); await settle();
+  ok('Shift+click picks several paragraphs and a layout button applies to all of them', selected === 3 && (doc().match(/<w:jc w:val="right"\/>/g) || []).length === 3, `${selected} selected`);
+  await call('doc_apply', { path: rich, edits: [{ op: 'format', paragraph: 4, set: { i: true } }], label: 'Make the last line italic' });
+  await frame.waitForFunction(() => /formatting changed/.test(document.getElementById('changes').textContent), { timeout: 12000 }).catch(() => {});
+  ok('a formatting-only change by the Copilot shows in the changes list and is marked in the text', /formatting changed/.test(await frame.$eval('#changes', (e) => e.textContent)) && await frame.$eval('#page .para[data-i="4"]', (e) => e.classList.contains('hl')));
+  await (await frame.$('#page .para[data-i="4"]')).click(); await frame.click(bar('insert')); await frame.hover('.pop .gc[data-r="2"][data-c="3"]'); await frame.click('.pop .gc[data-r="2"][data-c="3"]'); await settle();
+  ok('Insert > Table adds a 2 by 3 table after the paragraph', await frame.$$eval('#page .docTable td', (a) => a.length) === 6);
+  await (await frame.$('#page .docTable td .para')).click(); await sleep(400);
+  ok('the table tools show while the caret is in a table', await frame.$eval('.tbar', (e) => !e.hidden));
+  await frame.evaluate(() => [...document.querySelectorAll('.tbar button')].find((b) => b.textContent === 'Row below').click()); await settle();
+  ok('Row below adds a row', await frame.$$eval('#page .docTable td', (a) => a.length) === 9);
+  await page.screenshot({ path: path.join(OUT, '4-rich.png') });
 
   // the window and the sandbox
   const blocked = await frame.evaluate(async () => { try { await fetch('https://example.com/', { mode: 'no-cors' }); return false; } catch { return true; } });

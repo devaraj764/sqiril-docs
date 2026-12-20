@@ -9,12 +9,17 @@
 <header class="bar">
   <button id="back" type="button" class="quiet" aria-label="Choose another file">Files</button>
   <h1 id="title">Docs</h1>
-  <select id="style" aria-label="Paragraph style" hidden>
-    <option value="normal">Normal</option><option value="title">Title</option><option value="heading1">Heading 1</option><option value="heading2">Heading 2</option><option value="heading3">Heading 3</option><option value="heading4">Heading 4</option>
-  </select>
+  <span id="words" class="muted words"></span>
   <span id="status" class="status" role="status" aria-live="polite"></span>
   <button id="changesBtn" type="button" class="quiet" hidden aria-expanded="false" aria-controls="side">Copilot changes</button>
 </header>
+<div id="tools2" class="tools2" hidden></div>
+<div id="findbar" class="findbar" hidden>
+  <input id="fq" type="search" placeholder="Find" aria-label="Find" autocomplete="off"><input id="fr" type="text" placeholder="Replace with" aria-label="Replace with" autocomplete="off">
+  <label class="case"><input id="fcase" type="checkbox"> Match case</label><span id="fcount" class="muted"></span>
+  <button id="fprev" type="button" class="quiet small" aria-label="Previous match">&uarr;</button><button id="fnext" type="button" class="quiet small" aria-label="Next match">&darr;</button>
+  <button id="frep" type="button" class="quiet small">Replace</button><button id="frall" type="button" class="quiet small">Replace all</button><button id="fclose" type="button" class="quiet small" aria-label="Close find">&times;</button>
+</div>
 <p id="cut" class="note" hidden></p>
 <main>
   <section id="picker">

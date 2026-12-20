@@ -104,3 +104,22 @@ test('files outside the allowed folders and files of another type are refused', 
   fs.writeFileSync(file('broken.docx'), 'not a zip at all');
   await assert.rejects(() => run('doc_read', { path: file('broken.docx') }));
 });
+
+test("the Copilot's change list is what it left, not what you did to the file after it", async () => {
+  const f = fresh('after.docx');
+  await run('doc_apply', { path: f, label: 'Move the launch', edits: [{ op: 'replace', find: 'June', replace: 'July' }] });
+  await run('doc_save_edits', { path: f, edits: [{ op: 'insert', after: 0, text: 'Typed by the person.' }] });
+  const { turns } = await json('doc_changes', { path: f });
+  assert.equal(turns.length, 1);
+  assert.deepEqual(turns[0].changes.map((c) => [c.type, c.before, c.after]), [['changed', 'We ship in June.', 'We ship in July.']], 'the new paragraph is yours, not the Copilot\'s');
+});
+
+test("a change of how text looks is a change the Copilot can make, and the list says it is formatting", async () => {
+  const f = fresh('look.docx'), said = await run('doc_apply', { path: f, label: 'Make it loud', edits: [{ op: 'format', paragraph: 2, find: 'ship', set: { b: true, c: '#ff0000' } }, { op: 'paragraph', paragraph: 0, set: { al: 'center' } }] });
+  assert.match(said, /paragraph 2 formatting/); assert.match(said, /paragraph 0 layout/);
+  assert.match(await run('doc_read', { path: f }), /We ship in June\./, 'the text is untouched');
+  const { turns } = await json('doc_changes', { path: f });
+  assert.deepEqual(turns[0].changes.map((c) => [c.type, c.i, !!c.format]), [['changed', 0, true], ['changed', 2, true]]);
+  const bad = await run('doc_apply', { path: f, edits: [{ op: 'format', paragraph: 2, find: 'nothing', set: { b: true } }] });
+  assert.match(bad, /does not contain/);
+});

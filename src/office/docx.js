@@ -9,7 +9,10 @@
 // Not handled on purpose: text boxes, headers and footers, footnotes, tracked changes already in the file (inserted text counts, deleted text does not).
 import { unzip } from './extract.js';
 import { zip } from './office.js';
-import { pageOf, paraFormat, runFormat, styleSheet } from './format.js';
+import { numberingSheet, pageOf, paraFormat, runFormat, styleSheet } from './format.js';
+import { checkPara, checkRun, clearText, formatText, indentStep, setParagraph } from './rich.js';
+import { linkTargets, setLink, setList } from './lists.js';
+import { changeTable, tableXml, textWidth } from './tables.js';
 
 const PART = 'word/document.xml';
 const MAX_PARAGRAPHS = 20000;
@@ -97,16 +100,27 @@ function kindOf(px) {
   return { kind: 'p', style };
 }
 
+const fingerprint = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(36); };
+
 /** One paragraph for the editor and the Copilot: { i, k, text, runs, lvl?, tbl?, img? }. */
 function describe(xml, p, sheet) {
   const px = xml.slice(p.start, p.end), a = atoms(px), k = kindOf(px);
+  const links = [...masked(px).matchAll(/<w:hyperlink\b[^>]*?\br:id="([^"]+)"[^>]*>[\s\S]*?<\/w:hyperlink>/g)].map((m) => ({ s: m.index, e: m.index + m[0].length, id: m[1], url: sheet?.links?.[m[1]] }));
   const runs = [];
   for (const x of a) {
     const last = runs[runs.length - 1];
-    if (last && last.run === x.run) last.text += x.text; else runs.push({ run: x.run, text: x.text, b: x.props.b, i: x.props.i, u: x.props.u, rpr: x.rpr });
+    if (last && last.run === x.run) last.text += x.text; else runs.push({ run: x.run, text: x.text, b: x.props.b, i: x.props.i, u: x.props.u, rpr: x.rpr, link: links.find((l) => x.run >= l.s && x.run < l.e) });
   }
-  const o = { i: p.index, k: k.kind, text: a.map((x) => x.text).join(''), runs: runs.map(({ text, b, i, u, rpr }) => (sheet ? { text, f: runFormat(rpr, px, sheet) } : { text, ...(b ? { b } : {}), ...(i ? { i } : {}), ...(u ? { u } : {}) })) };
-  if (sheet) o.fmt = paraFormat(px, sheet);
+  const o = { i: p.index, k: k.kind, text: a.map((x) => x.text).join(''), runs: runs.map(({ text, b, i, u, rpr, link }) => (sheet ? { text, f: runFormat(rpr, px, sheet), ...(link?.url ? { lk: link.url } : {}) } : { text, ...(b ? { b } : {}), ...(i ? { i } : {}), ...(u ? { u } : {}) })) };
+  if (sheet) {
+    const np = /<w:numPr>[\s\S]*?<\/w:numPr>/.exec(PPR.exec(px)?.[0] || '')?.[0], id = Number(/<w:numId\s+w:val="(\d+)"/.exec(np || '')?.[1] || 0), lv = Number(/<w:ilvl\s+w:val="(\d+)"/.exec(np || '')?.[1] || 0);
+    const level = id ? sheet.numbering.level(id, lv) : null;
+    o.fmt = paraFormat(px, sheet, level);
+    if (level) { o.lbl = sheet.numbering.next(id, lv) ?? ''; o.ls = level.fmt === 'bullet' ? 'bullet' : 'number'; o.fmt.lh = Math.max(0, -(o.fmt.fl ?? 0)); }
+    if (/<w:br\s+w:type="page"\s*\/>/.test(masked(px))) o.pb = true;
+  }
+  // a short fingerprint of how the paragraph looks (its properties and its runs', neighbouring runs that look alike counted as one): what lets a change of formatting alone show up as a change
+  o.look = fingerprint(`${PPR.exec(px)?.[0] || ''}\u0001${runs.map((r) => `${r.rpr}@${r.link?.id || ''}`).filter((v, n, all) => n === 0 || v !== all[n - 1]).join('\u0002')}`);
   if (k.level) o.lvl = k.level;
   if (p.tbl) o.tbl = p.tbl;
   if (/<w:drawing|<w:pict/.test(masked(px))) o.img = true;
@@ -127,7 +141,7 @@ export function model(buf, { format = false } = {}) {
   const { all, xml } = open(buf);
   const ps = paragraphs(xml);
   const ids = all['word/styles.xml'] ? [...all['word/styles.xml'].toString('utf8').matchAll(/<w:style\s[^>]*w:styleId="([^"]*)"/g)].map((m) => m[1]) : [];
-  const sheet = format ? styleSheet(all['word/styles.xml']?.toString('utf8')) : null;
+  const sheet = format ? Object.assign(styleSheet(all['word/styles.xml']?.toString('utf8')), { numbering: numberingSheet(all['word/numbering.xml']?.toString('utf8')), links: linkTargets(all['word/_rels/document.xml.rels']?.toString('utf8')) }) : null;
   return { paragraphs: ps.map((p) => describe(xml, p, sheet)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS, ...(format ? { page: pageOf(xml) } : {}) };
 }
 
@@ -162,7 +176,7 @@ export function setText(px, text) {
     else if (hi2 > lo2) out = out.slice(0, x.start) + (x.kind === 't' ? pieces(x.text.slice(0, lo2) + x.text.slice(hi2)) : '') + out.slice(x.end);
   }
   if (ins && !host) { // no text in this paragraph yet: a new run, with the formatting of the first run if there is one
-    const rpr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(masked(px).match(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/)?.[0] || '')?.[0] || '';
+    const rpr = /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(masked(px).match(/<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/)?.[0] || '')?.[0] || /<w:rPr>[\s\S]*?<\/w:rPr>/.exec(PPR.exec(px)?.[0] || '')?.[0] || ''; // else the paragraph mark's, which is how an empty paragraph keeps its look
     out = out.replace(/<\/w:p>$/, `<w:r>${rpr}${pieces(ins)}</w:r></w:p>`);
   }
   return out;
@@ -225,7 +239,29 @@ export function edit(buf, edits) {
     return id;
   };
   const textOf = (s) => atoms(s).map((x) => x.text).join('');
-  for (const e of Array.isArray(edits) ? edits : []) {
+  const ctx = { get: (n) => all[n]?.toString('utf8'), set: (n, v) => { if (!(n in all)) names.push(n); all[n] = Buffer.from(v, 'utf8'); }, needR: false };
+  const list = Array.isArray(edits) ? edits : [];
+  // a row, a column or a whole table changes the XML between paragraphs, so it is done on its own (the numbers in one call mean the paragraphs as they were)
+  const whole = list.find((e) => e && ['tablerow', 'tablecol', 'tabledelete'].includes(e.op));
+  if (whole) {
+    if (list.length > 1) return { buf: null, done, notes: ['A row, column or table change has to be sent on its own, in a call with nothing else, so the paragraph numbers stay right.'] };
+    const n = at(whole, 'paragraph'); if (n < 0) return { buf: null, done, notes };
+    const next = changeTable(xml, ps[n].start, whole, notes); if (next === null) return { buf: null, done, notes };
+    all[PART] = Buffer.from(next, 'utf8'); done.push(whole.op === 'tabledelete' ? 'deleted a table' : `${whole.op === 'tablerow' ? 'row' : 'column'} ${whole.where}`);
+    return { buf: zip(names.map((n2) => ({ name: n2, data: all[n2] }))), done, notes };
+  }
+  /** The characters an edit means: from..to, or each place the text `find` is in the paragraph (a list of [from, to]); null with a note when it is wrong. */
+  const spans = (e, n) => {
+    if (typeof e.find === 'string') {
+      if (!e.find) { notes.push(`Paragraph ${n}: "find" is empty.`); return null; }
+      const text = textOf(px[n]), out = []; for (let i = text.indexOf(e.find); i >= 0; i = text.indexOf(e.find, i + e.find.length)) { out.push([i, i + e.find.length]); if (e.all === false) break; }
+      if (!out.length) notes.push(`Paragraph ${n} does not contain ${JSON.stringify(e.find)}.`); return out.length ? out : null;
+    }
+    const a = e.from, b = e.to;
+    if ((a !== undefined && !Number.isInteger(a)) || (b !== undefined && !Number.isInteger(b)) || (a !== undefined && b !== undefined && b < a) || a < 0) { notes.push(`Paragraph ${n}: "from" and "to" must be character positions in the paragraph, from before to.`); return null; }
+    return [[a, b]];
+  };
+  for (const e of list) {
     if (!e || typeof e !== 'object') continue;
     if (e.op === 'set') {
       const n = at(e, 'paragraph'); if (n < 0) continue;
@@ -268,7 +304,42 @@ export function edit(buf, edits) {
       const n = at(e, 'paragraph'); if (n < 0) continue;
       const id = styleId(e.style); if (id === undefined) continue;
       let next = setStyle(px[n], id); if (id === null) next = next.replace(/<w:numPr>[\s\S]*?<\/w:numPr>/, ''); if (next !== px[n]) { px[n] = next; done.push(`paragraph ${n} style`); }
-    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete or style.`);
+    } else if (e.op === 'format') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      const set = e.clear ? null : checkRun(e.set, notes);
+      if (!e.clear && !Object.keys(set).length) { notes.push(`Paragraph ${n}: nothing to format: give "set" (b, i, u, st, ff, sz, c, hl, va, caps, sc) or "clear": true.`); continue; }
+      const sp = spans(e, n); if (!sp) continue;
+      let next = px[n]; for (const [a, b] of sp.slice().reverse()) next = e.clear ? clearText(next, a, b) : formatText(next, a, b, set);
+      if (next !== px[n]) { px[n] = next; done.push(`paragraph ${n} ${e.clear ? 'formatting cleared' : 'formatting'}`); }
+    } else if (e.op === 'paragraph') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      const set = checkPara(e.set, notes); let next = Object.keys(set).length ? setParagraph(px[n], set) : px[n];
+      if (e.indent === 1 || e.indent === -1) next = indentStep(next, e.indent); else if (e.indent !== undefined) notes.push('"indent" must be 1 (further in) or -1 (further out).');
+      if (next !== px[n]) { px[n] = next; done.push(`paragraph ${n} layout`); } else if (!Object.keys(set).length && e.indent === undefined) notes.push(`Paragraph ${n}: nothing to change: give "set" (al, sb, sa, ln, il, ir, fl, keepNext) or "indent".`);
+    } else if (e.op === 'list') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      if (!['bullet', 'number', 'none'].includes(e.type)) { notes.push('A list change needs type: "bullet", "number" or "none".'); continue; }
+      const next = setList(px[n], e.type, ctx, n > 0 && !dead.has(n - 1) ? px[n - 1] : '');
+      if (next !== px[n]) { px[n] = next; done.push(`paragraph ${n} ${e.type === 'none' ? 'not a list item' : `${e.type} list item`}`); }
+    } else if (e.op === 'link') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      const sp = spans(e, n); if (!sp) continue;
+      let next = px[n]; for (const [a, b] of sp.slice().reverse()) { next = setLink(next, a, b, e.url, ctx, notes); if (next === null) break; }
+      if (next !== null && next !== px[n]) { px[n] = next; done.push(`paragraph ${n} ${e.url ? 'link' : 'link removed'}`); }
+    } else if (e.op === 'pagebreak' || e.op === 'hr' || e.op === 'table') {
+      const key = Number.isInteger(e.after) ? 'after' : 'before', n = at(e, key); if (n < 0) continue;
+      if (ps[n].tbl) { notes.push(`Paragraph ${n} is in a table: a ${e.op} goes between paragraphs, not inside a cell.`); continue; }
+      let block;
+      if (e.op === 'pagebreak') block = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+      else if (e.op === 'hr') block = '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="auto"/></w:pBdr></w:pPr></w:p>';
+      else {
+        const r = e.rows, c = e.cols;
+        if (!Number.isInteger(r) || !Number.isInteger(c) || r < 1 || r > 50 || c < 1 || c > 10) { notes.push('A table needs rows (1 to 50) and cols (1 to 10).'); continue; }
+        block = tableXml(r, c, textWidth(xml));
+      }
+      const map = key === 'after' ? after : before; map.set(n, [...(map.get(n) || []), block]);
+      done.push(`${e.op === 'hr' ? 'horizontal line' : e.op === 'pagebreak' ? 'page break' : `${e.rows} by ${e.cols} table`} ${key} ${n}`);
+    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, tablerow, tablecol or tabledelete.`);
   }
   if (!done.length) return { buf: null, done, notes };
   // put the document back together from the original pieces: what lies between the paragraphs is copied as it was
@@ -280,6 +351,7 @@ export function edit(buf, edits) {
     cursor = p.end;
   }
   out += xml.slice(cursor);
+  if (ctx.needR && !/<w:document\b[^>]*\sxmlns:r=/.test(out)) out = out.replace(/<w:document\b/, '<w:document xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"');
   all[PART] = Buffer.from(out, 'utf8');
   return { buf: zip(names.map((n) => ({ name: n, data: all[n] }))), done, notes };
 }
@@ -288,10 +360,12 @@ export function edit(buf, edits) {
 
 /**
  * The difference between two models: [{ type: 'changed' | 'added' | 'removed', i, before?, after? }] in document order. `i` is the paragraph's
- * index in the new document (for a removed paragraph: the index of the paragraph that follows it). Paragraphs are matched by their text.
+ * index in the new document (for a removed paragraph: the index of the paragraph that follows it). Paragraphs are matched by their text and how they
+ * look, so a paragraph whose formatting alone changed is a 'changed' one with the same text before and after, and format: true.
  */
 export function diff(a, b, limit = 200) {
-  const x = a.paragraphs.map((p) => p.text), y = b.paragraphs.map((p) => p.text), out = [];
+  const key = (p) => `${p.text}\u0000${p.look || ''}`, x = a.paragraphs.map(key), y = b.paragraphs.map(key), out = [];
+  const text = (k) => k.slice(0, k.indexOf('\u0000'));
   // trim what both ends share, then compare the middle (a longest common subsequence, unless it is too big to be worth it)
   let lo = 0; while (lo < x.length && lo < y.length && x[lo] === y[lo]) lo++;
   let hx = x.length, hy = y.length; while (hx > lo && hy > lo && x[hx - 1] === y[hy - 1]) { hx--; hy--; }
@@ -315,9 +389,9 @@ export function diff(a, b, limit = 200) {
     const gone = [], came = [];
     while (k < ops.length && ops[k][0] !== '=') { (ops[k][0] === '-' ? gone : came).push(ops[k][1]); k++; }
     const pair = Math.min(gone.length, came.length);
-    for (let n = 0; n < pair; n++) out.push({ type: 'changed', i: yi + n, before: gone[n], after: came[n] });
-    for (let n = pair; n < came.length; n++) out.push({ type: 'added', i: yi + n, after: came[n] });
-    for (let n = pair; n < gone.length; n++) out.push({ type: 'removed', i: yi + came.length, before: gone[n] });
+    for (let n = 0; n < pair; n++) out.push({ type: 'changed', i: yi + n, before: text(gone[n]), after: text(came[n]), ...(text(gone[n]) === text(came[n]) ? { format: true } : {}) });
+    for (let n = pair; n < came.length; n++) out.push({ type: 'added', i: yi + n, after: text(came[n]) });
+    for (let n = pair; n < gone.length; n++) out.push({ type: 'removed', i: yi + came.length, before: text(gone[n]) });
     yi += came.length;
   }
   return out.length > limit ? Object.assign(out.slice(0, limit), { more: out.length - limit }) : out;

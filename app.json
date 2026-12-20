@@ -1,7 +1,7 @@
 {
   "id": "docs",
   "name": "Docs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Open Word files in Sqiril, edit them yourself, and watch the Copilot change paragraphs live, with Keep and Undo for each change.",
   "about": "A document editor in Sqiril's window. The Copilot reads and changes the text of .docx files in the folders you choose, and you see its changes marked in the document with the old and new text, and Keep or Undo each one. Only the text it changes is touched: pictures, styles, headers, footers, comments and the formatting of every other word stay exactly as Word wrote them. It never sends a file anywhere and works only in the folders you gave it.",
   "author": "Sqiril",
@@ -46,7 +46,7 @@
     },
     {
       "name": "doc_apply",
-      "does": "Change paragraphs of a Word document in place: set, replace, insert, delete or restyle; the change can be undone",
+      "does": "Change a Word document in place: its text, and how it looks (fonts, sizes, colours, alignment, spacing, lists, links, tables, page breaks); the change can be undone",
       "changes": true
     },
     {

@@ -93,10 +93,10 @@ export default [
   },
   {
     name: 'doc_apply', destructive: true,
-    description: 'Change a Word document you may edit, in place; formatting you do not touch stays as it was, and the change can be undone. edits is a list; every paragraph number is the one from doc_read as it was before this call. Each edit has an "op": "set" (paragraph, text: the new text of the paragraph), "replace" (find, replace, optional paragraph, all, matchCase), "insert" (after or before: a paragraph number, text, optional style), "delete" (paragraph) or "style" (paragraph, style). Styles: normal, title, heading1 to heading4. Edit with replace or set rather than rewriting whole paragraphs, so bold and other formatting inside stay.',
+    description: 'Change a Word document you may edit, in place; formatting you do not touch stays as it was, and the change can be undone. edits is a list; every paragraph number is the one from doc_read as it was before this call. Each edit has an "op". Text: "set" (paragraph, text: the new text of the paragraph), "replace" (find, replace, optional paragraph, all, matchCase), "insert" (after or before: a paragraph number, text, optional style), "delete" (paragraph), "style" (paragraph, style: normal, title, heading1 to heading4). Look: "format" (paragraph; the words by find, or from and to as character positions in the paragraph, else all of it; set: any of b, i, u, st, caps, sc true or false, va "sup" | "sub" | null, ff a font name, sz points, c and hl colours like "#1c033c" or null for none; or clear: true), "paragraph" (paragraph; set: al left | center | right | justify, sb and sa points of space before and after, ln line spacing as a multiple like 1.15, il, ir, fl indents in points, fl negative for hanging; or indent 1 or -1), "list" (paragraph, type: bullet, number or none; numbered items in a row continue one list), "link" (paragraph, find or from and to, url starting with http://, https:// or mailto:, or "" to take it away). Structure: "pagebreak", "hr" (a horizontal line) and "table" (rows, cols) each with after or before a paragraph number; "tablerow" (paragraph in the table, where above | below | delete), "tablecol" (where left | right | delete) and "tabledelete" must be sent alone in their call. Edit with replace or set rather than rewriting whole paragraphs, so bold and other formatting inside stay; to change how words look use format, which leaves the text alone.',
     inputSchema: {
       type: 'object',
-      properties: { path: prop, edits: { type: 'array', items: { type: 'object', properties: { op: { type: 'string', enum: ['set', 'replace', 'insert', 'delete', 'style'] }, paragraph: { type: 'integer' }, after: { type: 'integer' }, before: { type: 'integer' }, text: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' }, all: { type: 'boolean' }, matchCase: { type: 'boolean' }, style: { type: 'string' } }, required: ['op'] } }, label: { type: 'string', description: 'A few words on what this change does, shown to the person.' } },
+      properties: { path: prop, edits: { type: 'array', items: { type: 'object', properties: { op: { type: 'string', enum: ['set', 'replace', 'insert', 'delete', 'style', 'format', 'paragraph', 'list', 'link', 'pagebreak', 'hr', 'table', 'tablerow', 'tablecol', 'tabledelete'] }, paragraph: { type: 'integer' }, after: { type: 'integer' }, before: { type: 'integer' }, text: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' }, all: { type: 'boolean' }, matchCase: { type: 'boolean' }, style: { type: 'string' }, from: { type: 'integer' }, to: { type: 'integer' }, set: { type: 'object' }, clear: { type: 'boolean' }, indent: { type: 'integer' }, type: { type: 'string' }, url: { type: 'string' }, where: { type: 'string' }, rows: { type: 'integer' }, cols: { type: 'integer' } }, required: ['op'] } }, label: { type: 'string', description: 'A few words on what this change does, shown to the person.' } },
       required: ['path', 'edits'],
     },
     run: async ({ path: p, edits, label }) => apply(p, edits, 'copilot', label),
@@ -112,13 +112,15 @@ export default [
     description: 'The Copilot\'s changes to this document that are neither undone nor kept yet, newest first, as JSON: for each, its id, when, what it said it did, and the paragraphs it changed, added or removed with their text before and after.',
     inputSchema: { type: 'object', properties: { path: prop }, required: ['path'] },
     run: async ({ path: p }) => {
-      const { f, m } = open(p), out = [];
-      for (const t of changes.turns(f)) {
-        if (t.source !== 'copilot' || t.kept || !t.files.some((x) => x.path === f)) continue;
+      const { f, m } = open(p), out = [], all = changes.turns(f).filter((x) => x.files.some((y) => y.path === f)); // newest first
+      for (const [k, t] of all.entries()) {
+        if (t.source !== 'copilot' || t.kept) continue;
         if (out.length >= TURNS_SHOWN) break;
         let before = null, created = false;
         try { const b = changes.beforeOf(f, t.id, f); if (b) before = model(b); else created = true; } catch { continue; }
-        const d = created ? [] : diff(before, m, SHOWN_CHANGES);
+        // what the Copilot left is the file as it was just before the next change to it (yours, say), so what you did after is not counted as its work
+        let after = m; if (k > 0) { try { const a = changes.beforeOf(f, all[k - 1].id, f); if (a) after = model(a); } catch { /* the current file will do */ } }
+        const d = created ? [] : diff(before, after, SHOWN_CHANGES);
         out.push({ id: t.id, at: t.at, label: t.label, files: t.files.length, created, changes: [...d], more: d.more || 0 });
       }
       return JSON.stringify({ turns: out });
