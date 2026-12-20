@@ -9,6 +9,7 @@
 // Not handled on purpose: text boxes, headers and footers, footnotes, tracked changes already in the file (inserted text counts, deleted text does not).
 import { unzip } from './extract.js';
 import { zip } from './office.js';
+import { pageOf, paraFormat, runFormat, styleSheet } from './format.js';
 
 const PART = 'word/document.xml';
 const MAX_PARAGRAPHS = 20000;
@@ -75,7 +76,7 @@ function atoms(px) {
       if (tok.startsWith('<w:tab')) { kind = 'tab'; text = '\t'; }
       else if (tok.startsWith('<w:br')) { if (/w:type="(page|column)"/.test(tok)) continue; kind = 'br'; text = '\n'; }
       else { kind = 't'; text = unesc(a[1]); }
-      out.push({ kind, start, end, text, from: at, to: at + text.length, run: run.index, props });
+      out.push({ kind, start, end, text, from: at, to: at + text.length, run: run.index, props, rpr });
       at += text.length;
     }
   }
@@ -97,14 +98,15 @@ function kindOf(px) {
 }
 
 /** One paragraph for the editor and the Copilot: { i, k, text, runs, lvl?, tbl?, img? }. */
-function describe(xml, p) {
+function describe(xml, p, sheet) {
   const px = xml.slice(p.start, p.end), a = atoms(px), k = kindOf(px);
   const runs = [];
   for (const x of a) {
     const last = runs[runs.length - 1];
-    if (last && last.run === x.run) last.text += x.text; else runs.push({ run: x.run, text: x.text, b: x.props.b, i: x.props.i, u: x.props.u });
+    if (last && last.run === x.run) last.text += x.text; else runs.push({ run: x.run, text: x.text, b: x.props.b, i: x.props.i, u: x.props.u, rpr: x.rpr });
   }
-  const o = { i: p.index, k: k.kind, text: a.map((x) => x.text).join(''), runs: runs.map(({ text, b, i, u }) => ({ text, ...(b ? { b } : {}), ...(i ? { i } : {}), ...(u ? { u } : {}) })) };
+  const o = { i: p.index, k: k.kind, text: a.map((x) => x.text).join(''), runs: runs.map(({ text, b, i, u, rpr }) => (sheet ? { text, f: runFormat(rpr, px, sheet) } : { text, ...(b ? { b } : {}), ...(i ? { i } : {}), ...(u ? { u } : {}) })) };
+  if (sheet) o.fmt = paraFormat(px, sheet);
   if (k.level) o.lvl = k.level;
   if (p.tbl) o.tbl = p.tbl;
   if (/<w:drawing|<w:pict/.test(masked(px))) o.img = true;
@@ -119,12 +121,14 @@ function open(buf) {
   return { all, names: Object.keys(all), xml: all[PART].toString('utf8') };
 }
 
-/** The document as { paragraphs: [...], styles: [ids], cut }: what the editor shows and the Copilot reads. */
-export function model(buf) {
+/** The document as { paragraphs: [...], styles: [ids], cut }: what the editor shows and the Copilot reads. With format, each paragraph also says how it looks
+ *  (fmt, and f on each run) and the page's size is given: that is for drawing the document, and makes it larger, so the Copilot's reads leave it out. */
+export function model(buf, { format = false } = {}) {
   const { all, xml } = open(buf);
   const ps = paragraphs(xml);
   const ids = all['word/styles.xml'] ? [...all['word/styles.xml'].toString('utf8').matchAll(/<w:style\s[^>]*w:styleId="([^"]*)"/g)].map((m) => m[1]) : [];
-  return { paragraphs: ps.map((p) => describe(xml, p)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS };
+  const sheet = format ? styleSheet(all['word/styles.xml']?.toString('utf8')) : null;
+  return { paragraphs: ps.map((p) => describe(xml, p, sheet)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS, ...(format ? { page: pageOf(xml) } : {}) };
 }
 
 /* ---------- changing one paragraph's text ---------- */

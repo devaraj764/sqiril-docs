@@ -1,0 +1,91 @@
+// How a Word document looks, read from the file for the editor to draw: a paragraph's alignment, spacing, indents and borders; a run's font, size, colour and
+// emphasis; the page's size and margins. Word keeps this in three places that are layered: the document's defaults, the paragraph's and character's styles (which
+// can be based on one another) and the direct formatting on the paragraph or run. This resolves the layers into plain values. Nothing here changes a file: it is
+// only for showing it. What it does not read (numbering definitions, theme fonts and colours, table styles, headers, footers) is left out, not guessed.
+
+const TW = 20; // twips in a point
+const attrs = (s) => { const o = {}; for (const m of String(s).matchAll(/w:([\w]+)="([^"]*)"/g)) o[m[1]] = m[2]; return o; };
+const tag = (x, name) => { const m = new RegExp(`<w:${name}(\\s[^>]*?)?\\/?>`).exec(x || ''); return m ? attrs(m[1] || '') : null; };
+const on = (a) => !a || !/^(0|false|off|none)$/i.test(a.val ?? '');
+const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : undefined; };
+const pt = (v) => { const n = num(v); return n === undefined ? undefined : Math.round((n / TW) * 100) / 100; };
+const HEX = /^[0-9a-f]{6}$/i;
+const ALIGN = { center: 'center', right: 'right', end: 'right', both: 'justify', distribute: 'justify', left: 'left', start: 'left' };
+const HIGHLIGHT = { yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000', darkBlue: '#00008b', darkCyan: '#008b8b', darkGreen: '#006400', darkMagenta: '#8b008b', darkRed: '#8b0000', darkYellow: '#808000', darkGray: '#a9a9a9', lightGray: '#d3d3d3', black: '#000000' };
+
+/** The paragraph properties present in a <w:pPr> (only those it sets). */
+function pprProps(ppr) {
+  const o = {};
+  const jc = tag(ppr, 'jc'); if (jc && ALIGN[jc.val]) o.al = ALIGN[jc.val];
+  const sp = tag(ppr, 'spacing');
+  if (sp) { if (pt(sp.before) !== undefined) o.sb = pt(sp.before); if (pt(sp.after) !== undefined) o.sa = pt(sp.after); if (num(sp.line) !== undefined) o.ln = { v: num(sp.line), rule: sp.lineRule || 'auto' }; }
+  const ind = tag(ppr, 'ind');
+  if (ind) {
+    const l = pt(ind.left ?? ind.start), r = pt(ind.right ?? ind.end), fl = pt(ind.firstLine), hg = pt(ind.hanging);
+    if (l !== undefined) o.il = l; if (r !== undefined) o.ir = r; if (hg !== undefined) o.fl = -hg; else if (fl !== undefined) o.fl = fl;
+  }
+  const bd = /<w:pBdr>([\s\S]*?)<\/w:pBdr>/.exec(ppr || '')?.[1];
+  if (bd) for (const [k, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']]) {
+    const a = tag(bd, side); if (a && !/^(nil|none)$/.test(a.val || '')) (o.bd ??= {})[k] = { w: Math.max(0.5, (num(a.sz) || 4) / 8), s: num(a.space) || 0, c: HEX.test(a.color || '') ? `#${a.color}` : '#000000' };
+  }
+  const shd = tag(ppr, 'shd'); if (shd && HEX.test(shd.fill || '')) o.bg = `#${shd.fill}`;
+  const mark = /<w:rPr>([\s\S]*?)<\/w:rPr>/.exec(ppr || '')?.[1]; if (mark) { const sz = num(tag(mark, 'sz')?.val); if (sz) o.mk = sz / 2; }
+  return o;
+}
+
+/** The run properties present in a <w:rPr> (only those it sets; false means "explicitly off", which overrides a style). */
+function rprProps(rpr) {
+  const o = {};
+  const ff = tag(rpr, 'rFonts'); if (ff && (ff.ascii || ff.hAnsi)) o.ff = ff.ascii || ff.hAnsi;
+  const sz = num(tag(rpr, 'sz')?.val); if (sz) o.sz = sz / 2;
+  const c = tag(rpr, 'color'); if (c && HEX.test(c.val || '')) o.c = `#${c.val}`;
+  for (const [k, t] of [['b', 'b'], ['i', 'i'], ['st', 'strike'], ['caps', 'caps'], ['sc', 'smallCaps']]) { const a = tag(rpr, t); if (a) o[k] = on(a); }
+  const u = tag(rpr, 'u'); if (u) o.u = on(u);
+  const va = tag(rpr, 'vertAlign'); if (va) { o.sup = va.val === 'superscript'; o.sub = va.val === 'subscript'; }
+  const hl = tag(rpr, 'highlight'); if (hl && HIGHLIGHT[hl.val]) o.hl = HIGHLIGHT[hl.val];
+  return o;
+}
+const merge = (...layers) => { const out = {}; for (const l of layers) for (const [k, v] of Object.entries(l || {})) out[k] = v; return out; };
+
+/** The document's styles, ready to resolve: { para(styleId), char(styleId), defaults }. */
+export function styleSheet(xml) {
+  const text = String(xml || ''), styles = new Map();
+  for (const m of text.matchAll(/<w:style\s([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+    const a = attrs(m[1]); if (!a.styleId) continue;
+    styles.set(a.styleId, { type: a.type, def: a.default === '1' || a.default === 'true', based: tag(m[2], 'basedOn')?.val, p: pprProps(/<w:pPr>[\s\S]*?<\/w:pPr>/.exec(m[2])?.[0] || ''), r: rprProps(/<w:rPr>[\s\S]*?<\/w:rPr>/.exec(m[2])?.[0] || '') });
+  }
+  const dd = /<w:docDefaults>([\s\S]*?)<\/w:docDefaults>/.exec(text)?.[1] || '';
+  const defaults = { p: pprProps(/<w:pPrDefault>([\s\S]*?)<\/w:pPrDefault>/.exec(dd)?.[1] || ''), r: rprProps(/<w:rPrDefault>([\s\S]*?)<\/w:rPrDefault>/.exec(dd)?.[1] || '') };
+  const chain = (id, kind) => { const out = []; for (let s = styles.get(id), n = 0; s && n < 12; s = styles.get(s.based), n++) out.unshift(s[kind]); return out; };
+  const standard = [...styles.entries()].find(([, s]) => s.def && s.type === 'paragraph')?.[0];
+  return { defaults, para: (id) => merge(...chain(id || standard, 'p')), paraRun: (id) => merge(...chain(id || standard, 'r')), char: (id) => merge(...chain(id, 'r')) };
+}
+
+/** A paragraph's look from its XML: { al, sb, sa, ln, il, ir, fl, bd, bg, mk }, layers resolved (defaults, then its style, then what it sets itself). */
+export function paraFormat(px, sheet) {
+  const ppr = /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(px)?.[0] || '', style = tag(ppr, 'pStyle')?.val;
+  const f = merge(sheet.defaults.p, sheet.para(style), pprProps(ppr));
+  const out = {};
+  for (const k of ['al', 'il', 'ir', 'fl', 'bd', 'bg', 'mk']) if (f[k] !== undefined && !(f[k] === 0 && k !== 'fl')) out[k] = f[k];
+  out.sb = f.sb ?? 0; out.sa = f.sa ?? 0;
+  if (f.ln) out.ln = f.ln.rule === 'auto' ? Math.round((f.ln.v / 240) * 1000) / 1000 : { pt: pt(f.ln.v) };
+  return out;
+}
+
+/** A run's look from its <w:rPr> (or ''), with the paragraph's style under it: { ff, sz, c, b, i, u, st, caps, sc, sup, sub, hl } (only those that are on, a font, size or colour). */
+export function runFormat(rpr, px, sheet) {
+  const style = tag(/<w:pPr>[\s\S]*?<\/w:pPr>/.exec(px)?.[0] || '', 'pStyle')?.val, rs = tag(rpr, 'rStyle')?.val;
+  const f = merge(sheet.defaults.r, sheet.paraRun(style), rs ? sheet.char(rs) : {}, rprProps(rpr));
+  const out = {};
+  for (const k of ['ff', 'sz', 'c', 'hl']) if (f[k] !== undefined) out[k] = f[k];
+  for (const k of ['b', 'i', 'u', 'st', 'caps', 'sc', 'sup', 'sub']) if (f[k]) out[k] = true;
+  return out;
+}
+
+/** The page: { w, h, ml, mr, mt, mb } in points, from the last section, or null when the file does not say. */
+export function pageOf(xml) {
+  const secs = [...String(xml).matchAll(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)], last = secs[secs.length - 1]?.[0]; if (!last) return null;
+  const sz = tag(last, 'pgSz'), mar = tag(last, 'pgMar'); if (!sz || !pt(sz.w) || !pt(sz.h)) return null;
+  const w = pt(sz.w), h = pt(sz.h), landscape = sz.orient === 'landscape' && w < h;
+  return { w: landscape ? h : w, h: landscape ? w : h, ml: pt(mar?.left) ?? 72, mr: pt(mar?.right) ?? 72, mt: pt(mar?.top) ?? 72, mb: pt(mar?.bottom) ?? 72 };
+}

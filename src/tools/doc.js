@@ -62,8 +62,8 @@ export default [
     description: 'For the Docs screen: a whole document as JSON (every paragraph with its kind, text and bold/italic/underline runs, and the table cell it is in). It is large: the Copilot should use doc_read instead.',
     inputSchema: { type: 'object', properties: { path: prop }, required: ['path'] },
     run: async ({ path: p }) => {
-      const { f, m } = open(p), st = fs.statSync(f);
-      let json = JSON.stringify({ path: f, name: path.basename(f), mtimeMs: st.mtimeMs, size: st.size, styles: m.styles, cut: m.cut, paragraphs: m.paragraphs });
+      const f = input(p, DOCX, 'Word (.docx) file'), m = model(fs.readFileSync(f), { format: true }), st = fs.statSync(f);
+      let json = JSON.stringify({ path: f, name: path.basename(f), mtimeMs: st.mtimeMs, size: st.size, styles: m.styles, page: m.page, cut: m.cut, paragraphs: m.paragraphs });
       if (json.length > LOAD_MAX) { // show the start of a very long document, and say so
         let keep = m.paragraphs.length; while (keep > 1 && json.length > LOAD_MAX) { keep = Math.floor(keep * 0.8); json = JSON.stringify({ path: f, name: path.basename(f), mtimeMs: st.mtimeMs, size: st.size, styles: m.styles, cut: true, paragraphs: m.paragraphs.slice(0, keep) }); }
       }

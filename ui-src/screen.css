@@ -53,3 +53,10 @@ select { font: inherit; font-size: 12px; color: inherit; background: none; borde
 .docTable { border-collapse: collapse; width: 100%; margin: 0 0 1em; table-layout: fixed; font-size: .95em; }
 .docTable td { border: 1px solid var(--line); padding: 6px 10px; vertical-align: top; } .docTable .para { margin-bottom: .2em; }
 .turn .was { color: var(--muted); text-decoration: line-through; } .turn li.add b, .turn li.rem b { font-weight: 600; } .turn li.add b { color: #1f8f4e; } .turn li.rem b { color: var(--bad); }
+
+/* a document that says how it looks: a white page, as in Word, whatever the theme is; its own fonts, sizes, colours and spacing come from the file */
+#page.fmt { max-width: none; margin: 0 auto; border: 0; border-radius: 0; background: #fff; color: #000; box-shadow: 0 1px 6px rgba(0, 0, 0, .35); display: flex; flex-direction: column; font: 10pt/1.15 "Times New Roman", serif; --muted: #6b6b73; --line: #cfcfd6; }
+#page.fmt .para { font: inherit; margin: 0; min-height: 1.15em; } #page.fmt .para.li { margin-left: 0; } #page.fmt .para.empty::before { color: #9a9aa5; }
+#page.fmt .para:focus { background: rgba(26, 111, 209, .07); } #page.fmt .docTable { table-layout: auto; font-size: inherit; margin: 4pt 0; } #page.fmt .docTable td { border-color: #bbb; }
+#page.fmt .para.hl { background: rgba(232, 180, 0, .28); box-shadow: -4px 0 0 #e8b400; }
+#book:has(#page.fmt) { overflow: auto; }

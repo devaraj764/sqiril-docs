@@ -54,10 +54,33 @@ async function showList() {
 // ---- the document -----------------------------------------------------------------------------------------------------------------------------
 const kindClass = (p) => `para ${p.k}${p.lvl ? ` l${Math.min(p.lvl, 2)}` : ''}`;
 
+// ---- how the document looks: the formatting the file carries (fonts, sizes, colours, alignment, spacing, borders), drawn as inline styles ---------------------------
+const FONT = (n) => `"${n}", ${/calibri/i.test(n) ? 'Carlito, ' : ''}${/times|georgia|cambria|garamond|palatino|book|serif/i.test(n) && !/sans/i.test(n) ? 'serif' : /courier|mono|consolas/i.test(n) ? 'monospace' : 'sans-serif'}`;
+function runStyle(f = {}) {
+  const css = [];
+  if (f.ff) css.push(`font-family:${FONT(f.ff)}`); if (f.sz) css.push(`font-size:${f.sz}pt`); if (f.c) css.push(`color:${f.c}`);
+  css.push(`font-weight:${f.b ? 700 : 400}`); if (f.i) css.push('font-style:italic');
+  const deco = [f.u && 'underline', f.st && 'line-through'].filter(Boolean).join(' '); if (deco) css.push(`text-decoration:${deco}`);
+  if (f.caps) css.push('text-transform:uppercase'); if (f.sc) css.push('font-variant:small-caps');
+  if (f.sup) css.push('vertical-align:super;font-size:smaller'); if (f.sub) css.push('vertical-align:sub;font-size:smaller'); if (f.hl) css.push(`background:${f.hl}`);
+  return css.join(';');
+}
+function paraStyle(fm, empty) {
+  const css = [`margin-top:${fm.sb ?? 0}pt`, `margin-bottom:${fm.sa ?? 0}pt`];
+  if (fm.al) css.push(`text-align:${fm.al}`);
+  if (fm.ln) css.push(`line-height:${typeof fm.ln === 'number' ? Math.round(fm.ln * 1.15 * 1000) / 1000 : `${fm.ln.pt}pt`}`);
+  if (fm.il) css.push(`margin-left:${fm.il}pt`); if (fm.ir) css.push(`margin-right:${fm.ir}pt`); if (fm.fl) css.push(`text-indent:${fm.fl}pt`);
+  for (const [k, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']]) { const b = fm.bd?.[k]; if (b) css.push(`border-${side}:${b.w}pt solid ${b.c}`, `padding-${side}:${b.s}pt`); }
+  if (fm.bg) css.push(`background:${fm.bg}`);
+  if (empty && fm.mk) css.push(`font-size:${fm.mk}pt`);
+  return css.join(';');
+}
+
 function paragraphEl(p, marked) {
   const d = el('div', { className: `${kindClass(p)}${marked.has(p.i) ? ' hl' : ''}${p.text ? '' : ' empty'}` });
   d.dataset.i = String(p.i); d.dataset.hint = p.img ? 'Picture' : 'Type here';
-  for (const r of p.runs) { let n = document.createTextNode(r.text); if (r.u) n = el('u', {}, n); if (r.i) n = el('i', {}, n); if (r.b) n = el('b', {}, n); d.append(n); }
+  if (p.fmt) { d.style.cssText = paraStyle(p.fmt, !p.text); for (const r of p.runs) d.append(el('span', { textContent: r.text, style: runStyle(r.f) })); }
+  else for (const r of p.runs) { let n = document.createTextNode(r.text); if (r.u) n = el('u', {}, n); if (r.i) n = el('i', {}, n); if (r.b) n = el('b', {}, n); d.append(n); }
   if (p.img && !p.text) { d.textContent = '[Picture]'; d.classList.add('img'); d.contentEditable = 'false'; d.classList.remove('empty'); }
   else d.contentEditable = 'plaintext-only';
   d.spellcheck = true;
@@ -82,11 +105,19 @@ function renderDoc(load, marked) {
     for (const [, cs] of [...rows.entries()].sort((a, b) => a[0] - b[0])) table.append(el('tr', {}, ...cs.sort((a, b) => a.col - b.col).map((c) => el('td', {}, ...c.items))));
     nodes.push(table);
   }
-  page.replaceChildren(...nodes);
+  page.classList.toggle('fmt', !!load.page);
+  if (load.page) { const px = (pt) => `${pt * 96 / 72}px`; page.style.width = px(load.page.w); page.style.minHeight = px(load.page.h); page.style.padding = `${px(load.page.mt)} ${px(load.page.mr)} ${px(load.page.mb)} ${px(load.page.ml)}`; page.dataset.w = String(load.page.w * 96 / 72); }
+  else { for (const k of ['width', 'minHeight', 'padding', 'zoom']) page.style[k] = ''; delete page.dataset.w; }
+  page.replaceChildren(...nodes); fitPage();
   $('cut').textContent = load.cut ? 'This document is long: only its first part is shown here. What you type is still saved paragraph by paragraph.' : '';
   $('cut').hidden = !load.cut;
 }
 
+/** A page wider than the window is shrunk to fit it, as a page of a letter is on a phone; the text stays the same size relative to it. */
+function fitPage() {
+  const page = $('page'), w = Number(page.dataset.w); if (!w) return;
+  page.style.zoom = String(Math.min(1, Math.max(0.4, ($('book').clientWidth - 32) / w)));
+}
 const paraEl = (i) => $('page').querySelector(`.para[data-i="${i}"]`);
 const textOf = (e) => e.textContent;
 
@@ -256,6 +287,7 @@ async function main() {
     const i = Number(d.dataset.i), at = caret(d)?.start ?? 0;
     state.busy = true; try { if (await send([{ op: 'style', paragraph: i, style: e.target.value }], { reload: true })) focusAt(i, at); } finally { state.busy = false; }
   };
+  window.addEventListener('resize', fitPage);
   $('back').onclick = async () => { clearTimeout(saveTimer); await save(); showList(); };
   $('changesBtn').onclick = () => { state.sideOpen = !state.sideOpen; syncSide(); };
   $('search').oninput = (e) => { ex.q = e.target.value; paintList(); };

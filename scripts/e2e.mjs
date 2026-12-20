@@ -37,6 +37,17 @@ const make = () => zip([
 ]);
 const docx = path.join(docs, 'plan.docx');
 fs.writeFileSync(docx, make());
+const STYLED = zip([
+  { name: '[Content_Types].xml', data: '<Types/>' },
+  { name: 'word/styles.xml', data: `<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="264" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style></w:styles>` },
+  { name: 'word/document.xml', data: `<?xml version="1.0"?><w:document ${W}><w:body>`
+    + '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:color w:val="1C033C"/><w:sz w:val="56"/></w:rPr><w:t>Devaraju</w:t></w:r></w:p>'
+    + '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="1C033C"/></w:pBdr></w:pPr><w:r><w:rPr><w:b w:val="0"/></w:rPr><w:t>Summary</w:t></w:r></w:p>'
+    + '<w:p><w:pPr><w:ind w:left="420" w:hanging="200"/></w:pPr><w:r><w:t>• a bullet</w:t></w:r></w:p>'
+    + '<w:p><w:r><w:t>Closing words.</w:t></w:r></w:p>'
+    + '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="567" w:right="600" w:bottom="567" w:left="600"/></w:sectPr></w:body></w:document>' },
+]);
+fs.writeFileSync(path.join(docs, 'styled.docx'), STYLED);
 fs.mkdirSync(path.join(docs, 'Archive')); fs.writeFileSync(path.join(docs, 'Archive', 'old-plan.docx'), make());
 const original = fs.readFileSync(docx);
 
@@ -67,13 +78,13 @@ try {
   const frame = await frameEl.contentFrame();
   await frame.waitForSelector('.file', { timeout: 20000 });
   const listed = await frame.$$eval('.file b', (n) => n.map((x) => x.textContent));
-  ok('the file list shows the Word files', listed.includes('plan.docx') && listed.includes('old-plan.docx'), JSON.stringify(listed));
+  ok('the file list shows the Word files', listed.includes('plan.docx') && listed.includes('old-plan.docx') && listed.includes('styled.docx'), JSON.stringify(listed));
   await frame.evaluate(() => [...document.querySelectorAll('.file')].find((b) => b.querySelector('b').textContent === 'plan.docx').click());
   await frame.waitForSelector('#page .para', { timeout: 20000 });
   ok('the editor opens the file', (await frame.$eval('#title', (e) => e.textContent)) === 'plan.docx');
   const shape = await frame.evaluate(() => ({
     kinds: [...document.querySelectorAll('#page .para')].map((p) => p.className.replace(/\s*(hl|empty)\b/g, '').trim()),
-    bold: [...document.querySelectorAll('#page b')].map((b) => b.textContent), cells: document.querySelectorAll('#page table td').length,
+    bold: [...document.querySelectorAll('#page .para span')].filter((s) => getComputedStyle(s).fontWeight === '700').map((s) => s.textContent), cells: document.querySelectorAll('#page table td').length,
     editable: document.querySelector('#page .para').contentEditable,
   }));
   ok('headings, list items, bold text and the table are shown', shape.kinds[0] === 'para h1' && shape.kinds[2].startsWith('para li') && shape.bold.includes('May') && shape.cells === 2, JSON.stringify(shape));
@@ -121,6 +132,23 @@ try {
   const now = unzip(fs.readFileSync(docx), () => true), was = unzip(original, () => true);
   ok('the picture and the styles are byte for byte as before', Buffer.compare(now['word/media/logo.png'], PICTURE) === 0 && now['word/styles.xml'].toString() === was['word/styles.xml'].toString() && now['[Content_Types].xml'].toString() === '<Types/>');
   ok('the table was not touched', now['word/document.xml'].toString().includes('<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Owner</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Ada</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'));
+
+  // a document that says how it looks is drawn that way: the file's fonts, colours, alignment, rule under a heading, hanging bullets, on a white page of its size
+  await frame.click('#back'); await frame.waitForSelector('.file', { timeout: 10000 });
+  await frame.evaluate(() => [...document.querySelectorAll('.file')].find((b) => b.querySelector('b').textContent === 'styled.docx').click());
+  await frame.waitForSelector('#page.fmt .para', { timeout: 20000 });
+  const look = await frame.evaluate(() => {
+    const q = (i) => document.querySelector(`#page .para[data-i="${i}"]`), cs = (e) => getComputedStyle(e), r0 = q(0).firstElementChild, pg = document.getElementById('page');
+    return { page: { bg: cs(pg).backgroundColor, w: Math.round(parseFloat(pg.style.width)) }, name: { align: cs(q(0)).textAlign, font: cs(r0).fontFamily.split(',')[0], size: cs(r0).fontSize, color: cs(r0).color, weight: cs(r0).fontWeight },
+      rule: { border: cs(q(1)).borderBottomStyle, width: cs(q(1)).borderBottomWidth, weight: cs(q(1).firstElementChild).fontWeight }, bullet: { left: cs(q(2)).marginLeft, indent: cs(q(2)).textIndent, align: cs(q(2)).textAlign } };
+  });
+  ok('the page is white at the size the file says (A4, 794 px wide)', look.page.bg === 'rgb(255, 255, 255)' && look.page.w === 794, JSON.stringify(look.page));
+  ok('the name is centred, in the file\'s font, size, colour and weight', look.name.align === 'center' && /Arial/.test(look.name.font) && look.name.size === '37.3333px' && look.name.color === 'rgb(28, 3, 60)' && look.name.weight === '700', JSON.stringify(look.name));
+  ok('a heading has the rule under it, and its bold is off as the file says', look.rule.border === 'solid' && parseFloat(look.rule.width) >= 1 && look.rule.weight === '400', JSON.stringify(look.rule));
+  ok('a bullet has the file\'s hanging indent', look.bullet.left === '28px' && look.bullet.indent === '-13.3333px', JSON.stringify(look.bullet));
+  await frame.screenshot?.({ path: path.join(OUT, '3-styled.png') }).catch(() => {}); await page.screenshot({ path: path.join(OUT, '3-styled.png') });
+  await (await frame.$('#page .para[data-i="3"]')).click(); await page.keyboard.type(' more'); await sleep(2200);
+  ok('typing in a styled document is still saved', /\[3\] Closing words\. more|\[3\] .* more/.test((await call('doc_read', { path: path.join(docs, 'styled.docx') }))), await call('doc_read', { path: path.join(docs, 'styled.docx') }));
 
   // the window and the sandbox
   const blocked = await frame.evaluate(async () => { try { await fetch('https://example.com/', { mode: 'no-cors' }); return false; } catch { return true; } });
