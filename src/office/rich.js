@@ -105,6 +105,14 @@ function cut(run, k) {
   }
   return [mk(run.rest), mk('')];
 }
+/** XML (a run, or range markers) put between the characters offset-1 and offset of a paragraph, splitting the run it falls inside; at the end when offset is past the text. */
+export function insertAt(px, offset, xml) {
+  if (/\/>$/.test(px) && !/<\/w:p>$/.test(px)) px = `${px.replace(/\s*\/>$/, '>')}</w:p>`;
+  const runs = runsOf(px);
+  for (const r of runs) if (offset > r.ts && offset < r.ts + r.len) { const [a, b] = cut(r, offset - r.ts); return px.slice(0, r.start) + a + xml + b + px.slice(r.end); }
+  const next = runs.find((r) => r.len > 0 && r.ts >= offset);
+  return next ? px.slice(0, next.start) + xml + px.slice(next.start) : px.replace(/<\/w:p>$/, `${xml}</w:p>`);
+}
 const total = (px) => runsOf(px).reduce((n, r) => n + r.len, 0);
 /** The characters of a paragraph from..to, as the runs that hold them given a run of their own; fn turns each one's <w:rPr> into the new one. */
 function reshape(px, from, to, fn) {

@@ -31,6 +31,8 @@ const edits = [
   { op: 'footer', text: 'Plan, page {page} of {pages}', al: 'center' }, { op: 'header', text: 'Confidential' },
   { op: 'image', after: 4, bytes: png(240, 120), alt: 'A gradient' },
   { op: 'table', before: 5, rows: 2, cols: 3 }, { op: 'pagebreak', before: 5 },
+  { op: 'footnote', paragraph: 1, find: 'April', text: 'Preliminary figures.' },
+  { op: 'comment', paragraph: 2, text: 'Add the owner here.', author: 'Copilot' },
 ];
 const r = edit(start, edits);
 if (!r.buf) { console.log('FAIL the edits made nothing:', r.notes.join(' ')); process.exit(1); }
@@ -40,13 +42,20 @@ run('soffice', ['--headless', `-env:UserInstallation=file://${dir}/profile`, '--
 const pdf = path.join(dir, 'plan.pdf'), text = run('pdftotext', ['-layout', pdf, '-']), images = run('pdfimages', ['-list', pdf]).split('\n').filter((l) => /^\s*\d+\s+\d+\s+image/.test(l));
 const checks = [
   ['LibreOffice opened the file and made a PDF', fs.existsSync(pdf)],
-  ['the heading, the formatted words and the list text are in it', ['Annual plan', 'Revenue grows in March and April.', 'First task', 'Second task', 'Visit the site for details.'].every((t) => text.includes(t))],
+  ['the heading, the formatted words and the list text are in it', ['Annual plan', 'First task', 'Second task', 'Visit the site for details.'].every((t) => text.includes(t)) && /Revenue grows in March and April1?\./.test(text)],
   ['the bullet and the number of the lists are drawn', /•\s+First task/.test(text) && /1\.\s+Second task/.test(text)],
   ['the footer has its text and the real page number and count', /Plan, page 1 of 2/.test(text) && /Plan, page 2 of 2/.test(text)],
   ['the header is there', /Confidential/.test(text)],
   ['the picture is in the PDF', images.length === 1],
+  ['the footnote has its mark in the text and its words at the foot of the page', /April1\./.test(text) && /^\s*1 Preliminary figures\./m.test(text)],
   ['the page break made a second page', (text.match(/\f/g) || []).length >= 1 && /Closing words\./.test(text.split('\f')[1] || '')],
 ];
+// the page setup, checked on its own: A4 landscape is wider than tall, and LibreOffice must say so
+const land = edit(r.buf, [{ op: 'page', size: 'a4', orientation: 'landscape', margins: 'narrow' }]);
+if (!land.buf) { console.log('FAIL the page edit made nothing:', land.notes.join(' ')); process.exit(1); }
+const f2 = path.join(dir, 'land.docx'); fs.writeFileSync(f2, land.buf); run('soffice', ['--headless', `-env:UserInstallation=file://${dir}/profile`, '--convert-to', 'pdf', '--outdir', dir, f2]);
+const sizes = run('pdfinfo', [path.join(dir, 'land.pdf')]), m = /Page size:\s+([\d.]+) x ([\d.]+) pts/.exec(sizes);
+checks.push(['the page setup gives an A4 landscape page', !!m && Math.abs(Number(m[1]) - 841.9) < 2 && Math.abs(Number(m[2]) - 595.3) < 2]);
 let failed = 0; for (const [name, ok] of checks) { console.log(ok ? 'PASS' : 'FAIL', name); if (!ok) failed++; }
 if (failed) console.log('\n' + text.slice(0, 1500));
 fs.rmSync(dir, { recursive: true, force: true }); process.exit(failed ? 1 : 0);

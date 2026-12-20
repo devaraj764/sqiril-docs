@@ -8,7 +8,7 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); for (const k of kids) e.append(k); return e; };
 const POLL_MS = 2000, SAVE_MS = 900;
 
-const state = { header: null, footer: null, hf: { header: null, footer: null }, sqiril: null, file: null, mtime: 0, paras: [], base: new Map(), dirty: new Map(), saving: false, turns: [], busy: false, lastTurns: -1, sideOpen: false };
+const state = { cmOpen: false, lastComments: -1, notes: { footnotes: [], comments: [] }, tables: {}, fnNum: new Map(), fnEdit: {}, zoom: 'fit', outlineOpen: false, header: null, footer: null, hf: { header: null, footer: null }, sqiril: null, file: null, mtime: 0, paras: [], base: new Map(), dirty: new Map(), saving: false, turns: [], busy: false, lastTurns: -1, sideOpen: false };
 let saveTimer, rich = null;
 
 const say = (text, bad = false) => { const s = $('status'); s.textContent = text; s.className = bad ? 'status bad' : 'status'; };
@@ -107,7 +107,26 @@ function hfEl(kind, h) {
 function paragraphEl(p, marked) {
   const d = el('div', { className: `${kindClass(p)}${marked.has(p.i) ? ' hl' : ''}${p.text ? '' : ' empty'}` });
   d.dataset.i = String(p.i); d.dataset.hint = p.img ? 'Picture' : 'Type here';
-  if (p.fmt) { d.style.cssText = paraStyle(p.fmt, !p.text); for (const r of p.runs) d.append(el(r.lk ? 'a' : 'span', { textContent: r.text, style: runStyle(r.f), ...(r.lk ? { className: 'lnk', title: r.lk } : {}) })); }
+  if (p.fmt) {
+    d.style.cssText = paraStyle(p.fmt, !p.text);
+    // the words, in pieces cut where a footnote mark sits or a comment starts or ends; a comment's words are marked, a footnote gets its number
+    const cuts = new Set(); for (const x of p.fn || []) cuts.add(x.at); for (const c of p.cm || []) { cuts.add(c.from); cuts.add(c.to); }
+    const placed = new Set(), marks = (o) => { if (placed.has(o)) return; placed.add(o); for (const x of (p.fn || []).filter((z) => z.at === o)) { const m = el('sup', { className: 'fnref', contentEditable: 'false', title: 'Footnote' }); m.dataset.n = String(state.fnNum.get(x.id) ?? '?'); m.dataset.id = String(x.id); d.append(m); } };
+    let at = 0;
+    for (const r of p.runs) {
+      let text = r.text, start = at;
+      while (text.length) {
+        const inner = [...cuts].filter((c) => c > start && c < start + text.length).sort((a, b) => a - b)[0], len = inner === undefined ? text.length : inner - start;
+        marks(start);
+        const ids = (p.cm || []).filter((c) => c.from <= start && start + len <= c.to).map((c) => c.id);
+        const span = el(r.lk ? 'a' : 'span', { textContent: text.slice(0, len), style: runStyle(r.f), ...(r.lk ? { className: 'lnk', title: r.lk } : {}) });
+        if (ids.length) { span.classList.add('cm'); span.dataset.cm = ids.join(' '); }
+        d.append(span); start += len; text = text.slice(len);
+      }
+      at += r.text.length;
+    }
+    for (const o of [...cuts].sort((a, b) => a - b)) marks(o);
+  }
   else for (const r of p.runs) { let n = document.createTextNode(r.text); if (r.u) n = el('u', {}, n); if (r.i) n = el('i', {}, n); if (r.b) n = el('b', {}, n); d.append(n); }
   if (p.lbl !== undefined) { d.dataset.lbl = p.lbl; d.style.setProperty('--lh', `${p.fmt?.lh || 18}pt`); }
   if (p.pb) { d.classList.add('pb'); d.dataset.hint = 'Page break'; }
@@ -119,9 +138,49 @@ function paragraphEl(p, marked) {
   return d;
 }
 
+/** A table as the file lays it out: column widths, cells merged across and down, shading, and borders only when the file draws them. */
+function tableEl(info, cells) {
+  const table = el('table', { className: `docTable${info && !info.borders ? ' nob' : ''}` });
+  if (!info?.rows?.length) { // no layout known: the cells as they come
+    const rows = new Map(); for (const c of cells.values()) { if (!rows.has(c.row)) rows.set(c.row, []); rows.get(c.row).push(c); }
+    for (const [, cs] of [...rows.entries()].sort((a, b) => a[0] - b[0])) table.append(el('tr', {}, ...cs.sort((a, b) => a.col - b.col).map((c) => el('td', {}, ...c.items))));
+    return table;
+  }
+  if (info.grid.length) { table.style.width = `${info.grid.reduce((a, b) => a + b, 0)}pt`; table.style.maxWidth = '100%'; table.append(el('colgroup', {}, ...info.grid.map((w) => { const c = el('col'); c.style.width = `${w}pt`; return c; }))); }
+  const starts = info.rows.map((row) => { let g = 0; return row.map((cell) => { const at = g; g += cell.span; return at; }); });
+  info.rows.forEach((row, r) => {
+    const tr = el('tr');
+    row.forEach((cell, k) => {
+      if (cell.vm === 'cont') return;
+      const td = el('td'); if (cell.span > 1) td.colSpan = cell.span;
+      if (cell.vm === 'restart') { let n = 1; while (info.rows[r + n]?.some((c2, k2) => starts[r + n][k2] === starts[r][k] && c2.vm === 'cont')) n++; if (n > 1) td.rowSpan = n; }
+      if (cell.fill) td.style.background = cell.fill;
+      td.append(...(cells.get(`${r}:${cell.c}`)?.items || [])); tr.append(td);
+    });
+    table.append(tr);
+  });
+  return table;
+}
+
+/** The footnotes under the text: their number, their words (editable) and a way to delete one. */
+function fnotesEl() {
+  const list = [...state.notes.footnotes].sort((a, b) => (state.fnNum.get(a.id) ?? 1e6) - (state.fnNum.get(b.id) ?? 1e6) || a.id - b.id);
+  if (!list.length) return null;
+  const box = el('div', { className: 'fnotes' });
+  for (const f of list) {
+    const ft = el('div', { className: 'ft', textContent: f.text }); ft.dataset.id = String(f.id); ft.dataset.hint = 'Footnote text';
+    ft.contentEditable = /\n/.test(f.text) ? 'false' : 'plaintext-only'; ft.spellcheck = true; if (!f.text) ft.classList.add('empty');
+    const del = el('button', { type: 'button', className: 'quiet small x', title: 'Delete this footnote', textContent: '×' }); del.setAttribute('aria-label', 'Delete footnote'); del.onclick = () => send([{ op: 'footnotedelete', id: f.id }], { reload: true });
+    box.append(el('div', { className: 'fnote' }, el('span', { className: 'n', textContent: state.fnNum.has(f.id) ? String(state.fnNum.get(f.id)) : '•' }), ft, del));
+  }
+  return box;
+}
+
 /** The document as HTML: paragraphs in order, with the ones of a table put into its rows and columns. */
 function renderDoc(load, marked) {
   const page = $('page'), nodes = [];
+  state.notes = load.notes || { footnotes: [], comments: [] }; state.tables = load.tables || {}; state.fnNum = new Map();
+  for (const p of load.paragraphs) for (const x of p.fn || []) if (!state.fnNum.has(x.id)) state.fnNum.set(x.id, state.fnNum.size + 1); // footnotes are numbered in the order their marks come
   for (let k = 0; k < load.paragraphs.length; ) {
     const p = load.paragraphs[k];
     if (!p.tbl) { nodes.push(paragraphEl(p, marked)); k++; continue; }
@@ -131,23 +190,22 @@ function renderDoc(load, marked) {
       if (!cells.has(key)) cells.set(key, { row: q.tbl.row, col: q.tbl.col, items: [] });
       cells.get(key).items.push(paragraphEl(q, marked));
     }
-    const rows = new Map();
-    for (const c of cells.values()) { if (!rows.has(c.row)) rows.set(c.row, []); rows.get(c.row).push(c); }
-    const table = el('table', { className: 'docTable' });
-    for (const [, cs] of [...rows.entries()].sort((a, b) => a[0] - b[0])) table.append(el('tr', {}, ...cs.sort((a, b) => a.col - b.col).map((c) => el('td', {}, ...c.items))));
-    nodes.push(table);
+    nodes.push(tableEl(state.tables[id], cells));
   }
   page.classList.toggle('fmt', !!load.page);
   if (load.page) { const px = (pt) => `${pt * 96 / 72}px`; page.style.width = px(load.page.w); page.style.minHeight = px(load.page.h); page.style.padding = `${px(load.page.mt)} ${px(load.page.mr)} ${px(load.page.mb)} ${px(load.page.ml)}`; page.dataset.w = String(load.page.w * 96 / 72); }
   else { for (const k of ['width', 'minHeight', 'padding', 'zoom']) page.style[k] = ''; delete page.dataset.w; }
-  page.replaceChildren(hfEl('header', load.header), ...nodes, hfEl('footer', load.footer)); fitPage();
+  const extra = [fnotesEl(), load.boxes ? el('p', { className: 'boxnote', textContent: `This document has ${load.boxes} text ${load.boxes === 1 ? 'box' : 'boxes'}, which are kept as they are: change them in Word.` }) : null].filter(Boolean);
+  page.replaceChildren(hfEl('header', load.header), ...nodes, ...extra, hfEl('footer', load.footer)); fitPage();
   $('cut').textContent = load.cut ? 'This document is long: only its first part is shown here. What you type is still saved paragraph by paragraph.' : '';
   $('cut').hidden = !load.cut;
 }
 
 /** A page wider than the window is shrunk to fit it, as a page of a letter is on a phone; the text stays the same size relative to it. */
 function fitPage() {
-  const page = $('page'), w = Number(page.dataset.w); if (!w) return;
+  const page = $('page'), w = Number(page.dataset.w), fixed = state.zoom !== 'fit';
+  if (fixed) { page.style.zoom = String(state.zoom); return; }
+  if (!w) { page.style.zoom = ''; return; }
   page.style.zoom = String(Math.min(1, Math.max(0.4, ($('book').clientWidth - 32) / w)));
 }
 const paraEl = (i) => $('page').querySelector(`.para[data-i="${i}"]`);
@@ -186,19 +244,25 @@ async function loadFile(path, { keepPlace = true } = {}) {
 }
 
 async function openFile(path, shownName) {
-  $('picker').hidden = true; $('book').hidden = false; say('Opening…'); $('back').hidden = false; state.lastTurns = -1; state.sideOpen = false;
+  $('picker').hidden = true; $('book').hidden = false; say('Opening…'); $('back').hidden = false; state.lastTurns = -1; state.sideOpen = false; state.cmOpen = false; state.lastComments = -1;
   try { await loadFile(path, { keepPlace: false }); $('title').textContent = shownName || state.file.name; rich?.show(true); say('Saved'); startWatching(); }
   catch (e) { say(String(e.message || e), true); showList(); }
 }
 
 // ---- your edits: typed in a paragraph, saved a moment after you stop ---------------------------------------------------------------------------
-const hfPending = () => state.hf.header !== null || state.hf.footer !== null;
+const hfPending = () => state.hf.header !== null || state.hf.footer !== null || Object.keys(state.fnEdit).length > 0;
 function onHf(h) {
   const kind = h.dataset.kind, text = h.textContent.replace(/\n+$/, ''), saved = state[kind]?.text ?? '';
   h.classList.toggle('empty', !text); state.hf[kind] = text === saved ? null : text;
   const busy = hfPending() || state.dirty.size; say(busy ? 'Editing…' : 'Saved'); clearTimeout(saveTimer); if (busy) saveTimer = setTimeout(save, SAVE_MS);
 }
+function onFn(f) {
+  const id = f.dataset.id, text = f.textContent.replace(/\n+$/, ''), saved = state.notes.footnotes.find((x) => String(x.id) === id)?.text ?? '';
+  f.classList.toggle('empty', !text); if (text === saved) delete state.fnEdit[id]; else state.fnEdit[id] = text;
+  const busy = hfPending() || state.dirty.size; say(busy ? 'Editing…' : 'Saved'); clearTimeout(saveTimer); if (busy) saveTimer = setTimeout(save, SAVE_MS);
+}
 function onInput(e) {
+  const fnote = e.target.closest?.('.ft'); if (fnote) { onFn(fnote); return; }
   const h = e.target.closest?.('.hf'); if (h) { onHf(h); return; }
   const d = e.target.closest?.('.para'); if (!d) return;
   const i = Number(d.dataset.i), text = textOf(d), base = state.base.get(i) ?? '';
@@ -211,12 +275,14 @@ function onInput(e) {
 async function send(extra = [], { reload = false } = {}) {
   const pending = [...state.dirty.values()].filter((d) => !extra.some((x) => x.paragraph === d.paragraph && x.op === 'set'));
   const hfOps = ['header', 'footer'].filter((k) => state.hf[k] !== null && !extra.some((x) => x.op === k)).map((k) => ({ op: k, text: state.hf[k] }));
-  const edits = [...pending, ...extra, ...hfOps];
+  const fnOps = Object.entries(state.fnEdit).map(([id, text]) => ({ op: 'footnotetext', id: Number(id), text }));
+  const edits = [...pending, ...extra, ...hfOps, ...fnOps];
   if (!edits.length) return true;
   state.saving = true; say('Saving…');
   try {
     for (let i = 0; i < edits.length; i += 300) await call('doc_save_edits', { path: state.file.path, edits: edits.slice(i, i + 300) });
     for (const d of pending) { state.base.set(d.paragraph, d.text); if (state.dirty.get(d.paragraph)?.text === d.text) state.dirty.delete(d.paragraph); }
+    for (const o of fnOps) { const f = state.notes.footnotes.find((x) => x.id === o.id); if (f) f.text = o.text; if (state.fnEdit[o.id] === o.text) delete state.fnEdit[o.id]; }
     for (const o of hfOps) { state[o.op] = { al: 'left', ...(state[o.op] || {}), exists: true, simple: true, text: o.text }; if (state.hf[o.op] === o.text) state.hf[o.op] = null; }
     state.mtime = (await callJson('doc_version', { path: state.file.path })).mtimeMs;
     say('Saved'); if (!reload) refreshHistory();
@@ -288,15 +354,47 @@ async function step(tool) {
   } catch (e) { say(String(e.message || e), true); refreshHistory(); } finally { state.busy = false; }
 }
 
-/** The Copilot's changes panel is out of the way until there is something to decide, and the button in the bar opens and closes it. */
+/** The side panel holds the comments and the Copilot's changes; each part shows when it has something to say or its button in the bar is pressed. */
 function syncSide() {
-  const n = state.turns.length;
-  $('side').hidden = !(state.file && state.sideOpen);
-  const b = $('changesBtn'); b.hidden = !state.file; b.textContent = n ? `Copilot changes · ${n}` : 'Copilot changes'; b.setAttribute('aria-expanded', String(!$('side').hidden));
+  const n = state.turns.length, c = state.notes.comments.length;
+  $('chBox').hidden = !state.sideOpen; $('cmBox').hidden = !state.cmOpen;
+  $('side').hidden = !(state.file && (state.sideOpen || state.cmOpen));
+  const b = $('changesBtn'); b.hidden = !state.file; b.textContent = n ? `Copilot changes · ${n}` : 'Copilot changes'; b.setAttribute('aria-expanded', String(state.sideOpen));
+  const cb = $('commentsBtn'); cb.hidden = !state.file; cb.textContent = c ? `Comments · ${c}` : 'Comments'; cb.setAttribute('aria-expanded', String(state.cmOpen));
+  $('zoom').hidden = !state.file;
+  const ob = $('outlineBtn'); ob.hidden = !state.file; ob.setAttribute('aria-expanded', String(state.outlineOpen)); $('outline').hidden = !(state.file && state.outlineOpen);
 }
+
+const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? new Date(t).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : ''; };
+function renderComments() {
+  const list = state.notes.comments, box = $('comments');
+  if (list.length !== state.lastComments) { if (list.length > state.lastComments && list.length > 0) state.cmOpen = true; state.lastComments = list.length; }
+  syncSide();
+  if (!list.length) { box.replaceChildren(el('p', { className: 'muted', textContent: 'No comments. Select some words and press the comment button to leave one. The Copilot can comment too, to suggest or ask instead of changing the text.' })); return; }
+  box.replaceChildren(...list.map((c) => {
+    const anchor = state.paras.flatMap((p) => (p.cm || []).filter((x) => x.id === c.id).map((x) => p.text.slice(x.from, x.to)))[0];
+    const card = el('section', { className: 'turn cmt' }); card.dataset.id = String(c.id);
+    const del = el('button', { type: 'button', className: 'quiet', textContent: 'Delete' }), go = el('button', { type: 'button', className: 'quiet', textContent: 'Show in text' });
+    del.onclick = () => send([{ op: 'commentdelete', id: c.id }], { reload: true });
+    go.onclick = () => { const t = $('page').querySelector(`.cm[data-cm~="${c.id}"]`); if (t) { t.scrollIntoView({ block: 'center' }); t.classList.add('flash'); setTimeout(() => t.classList.remove('flash'), 1500); } };
+    card.append(el('h3', { textContent: c.author || 'Someone' }), el('p', { className: 'muted', textContent: when(c.date) }), ...(anchor ? [el('blockquote', { className: 'quote', textContent: short(anchor, 120) })] : []), el('p', { className: 'ctext', textContent: c.text }), el('div', { className: 'row' }, go, del));
+    return card;
+  }));
+}
+
+/** The headings of the document as an outline you can click to jump to. */
+function renderOutline() {
+  const heads = state.paras.filter((p) => /^(title|h[1-6])$/.test(p.k) && p.text.trim());
+  $('outlineList').replaceChildren(...(heads.length ? heads.map((p) => {
+    const b = el('button', { type: 'button', className: 'olink', textContent: short(p.text.trim(), 60) }); b.style.paddingLeft = `${p.k === 'title' ? 0 : (Number(p.k[1]) - 1) * 12}px`; b.title = p.text.trim();
+    b.onclick = () => { const e = paraEl(p.i); if (e) { e.scrollIntoView({ block: 'start' }); e.classList.add('flash'); setTimeout(() => e.classList.remove('flash'), 1200); } }; return b;
+  }) : [el('p', { className: 'muted', textContent: 'No headings yet. Give a paragraph a heading style and it appears here.' })]));
+}
+
 const short = (s, n = 140) => (s.length > n ? `${s.slice(0, n)}…` : s) || '(empty)';
 
 function renderChanges() {
+  renderOutline(); renderComments();
   if (state.turns.length !== state.lastTurns) { state.sideOpen = state.turns.length > 0; state.lastTurns = state.turns.length; }
   syncSide();
   const box = $('changes');
@@ -333,10 +431,14 @@ async function main() {
   document.documentElement.classList.toggle('dark', state.sqiril.dark);
   const page = $('page');
   page.addEventListener('input', onInput); page.addEventListener('keydown', onKey); page.addEventListener('focusin', onFocus);
-  rich = setupRich({ state, $, el, send, say, paraEl, focusAt, step });
+  rich = setupRich({ state, $, el, send, say, paraEl, focusAt, step, showComments: () => { state.cmOpen = true; syncSide(); } });
   window.addEventListener('resize', fitPage);
   $('back').onclick = async () => { clearTimeout(saveTimer); await save(); showList(); };
   $('changesBtn').onclick = () => { state.sideOpen = !state.sideOpen; syncSide(); };
+  $('commentsBtn').onclick = () => { state.cmOpen = !state.cmOpen; syncSide(); };
+  $('outlineBtn').onclick = () => { state.outlineOpen = !state.outlineOpen; syncSide(); };
+  $('zoom').onchange = (e) => { state.zoom = e.target.value === 'fit' ? 'fit' : Number(e.target.value); fitPage(); };
+  page.addEventListener('click', (e) => { const c = e.target.closest?.('.cm'); if (!c) return; state.cmOpen = true; syncSide(); const id = c.dataset.cm.split(' ')[0]; const card = $('comments').querySelector(`.cmt[data-id="${id}"]`); card?.scrollIntoView({ block: 'nearest' }); card?.classList.add('flash'); setTimeout(() => card?.classList.remove('flash'), 1500); });
   $('search').oninput = (e) => { ex.q = e.target.value; paintList(); };
   $('search').onkeydown = (e) => { if (e.key === 'Enter') { const first = select(ex.files, ex)[0]; if (first) openFile(first.path, cleanName(first)); } else if (e.key === 'Escape' && ex.q) { ex.q = ''; e.target.value = ''; paintList(); } };
   $('sort').onchange = (e) => { ex.sort = e.target.value; paintList(); };

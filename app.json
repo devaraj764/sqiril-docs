@@ -1,9 +1,9 @@
 {
   "id": "docs",
   "name": "Docs",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Open Word files in Sqiril, edit them yourself, and watch the Copilot change paragraphs live, with Keep and Undo for each change.",
-  "about": "A document editor in Sqiril's window. The Copilot reads and changes the text of .docx files in the folders you choose, and you see its changes marked in the document with the old and new text, and Keep or Undo each one. Only what it changes is touched: pictures, styles, headers, footers, comments and the formatting of every other word stay exactly as Word wrote them. You can format text, add tables, pictures, links and page numbers, and undo your own edits. It never sends a file anywhere and works only in the folders you gave it.",
+  "about": "A document editor in Sqiril's window. The Copilot reads and changes the text of .docx files in the folders you choose, and you see its changes marked in the document with the old and new text, and Keep or Undo each one. Only what it changes is touched: pictures, styles, headers, footers and the formatting of every other word stay exactly as Word wrote them. You can format text, add tables, pictures, links and page numbers, and undo your own edits. It never sends a file anywhere and works only in the folders you gave it.",
   "author": "Sqiril",
   "homepage": "https://github.com/devaraj764/sqiril-docs",
   "license": "MIT",

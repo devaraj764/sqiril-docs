@@ -105,9 +105,16 @@ export function buildBar(h) {
     const g = document.createElement('div'); g.className = 'grid'; const cap = document.createElement('div'); cap.className = 'cap'; cap.textContent = 'Table';
     for (let r = 1; r <= 6; r++) for (let c = 1; c <= 8; c++) { const s = document.createElement('button'); s.type = 'button'; s.className = 'gc'; s.dataset.r = String(r); s.dataset.c = String(c); s.setAttribute('aria-label', `${r} by ${c} table`);
       s.onmouseenter = () => { for (const x of g.children) x.classList.toggle('on', Number(x.dataset.r) <= r && Number(x.dataset.c) <= c); cap.textContent = `Table ${r} × ${c}`; }; s.onclick = () => { close(); h.table(r, c); }; g.append(s); }
-    p.append(cap, g, item('Picture…', () => h.picture()), item('Link…', () => h.link()), item('Horizontal line', () => h.insert('hr')), item('Page break', () => h.insert('pagebreak')), item('Page number, bottom centre', () => h.pageNumber('center')), item('Page number, bottom right', () => h.pageNumber('right')));
+    p.append(cap, g, item('Picture…', () => h.picture()), item('Link…', () => h.link()), item('Horizontal line', () => h.insert('hr')), item('Page break', () => h.insert('pagebreak')), item('Page number, bottom centre', () => h.pageNumber('center')), item('Page number, bottom right', () => h.pageNumber('right')), item('Footnote', () => h.footnote()), item('Comment…', () => h.comment()), item('Date', () => h.type(new Date().toLocaleDateString(undefined, { dateStyle: 'long' }))), item('Symbols', () => symbols()), item('Page setup…', () => h.pageSetup()));
   }));
   insert.classList.add('text');
+  function symbols() {
+    open(insert, (p) => {
+      const g = document.createElement('div'); g.className = 'sym';
+      for (const ch of ['—', '–', '…', '•', '·', '©', '®', '™', '°', '±', '×', '÷', '≠', '≤', '≥', '≈', '→', '←', '↑', '↓', '€', '£', '¥', '§', '¶', '†', '‡', 'α', 'β', 'π', 'Ω', '✓', '✗']) { const b = document.createElement('button'); b.type = 'button'; b.textContent = ch; b.setAttribute('aria-label', `Insert ${ch}`); b.onclick = () => { close(); h.type(ch); }; g.append(b); }
+      p.append(g);
+    });
+  }
 
   const align = (al) => btn(`al-${al}`, `Align ${al}`, ICON[al], () => h.para({ al }));
   bar.append(

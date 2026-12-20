@@ -15,6 +15,9 @@ import { linkTargets, setLink, setList } from './lists.js';
 import { changeTable, tableXml, textWidth } from './tables.js';
 import { insertPicture, mediaOf, picsOf, removePicture, resizePicture, setAlt } from './images.js';
 import { addRefs, readHeadFoot, writeHeadFoot } from './headfoot.js';
+import { addComment, addFootnote, marksOf, readNotes, removeComment, removeFootnote, setFootnote, stripMarks } from './notes.js';
+import { tablesOf } from './tableview.js';
+import { checkPage, setPage } from './page.js';
 
 const PART = 'word/document.xml';
 const MAX_PARAGRAPHS = 20000;
@@ -122,7 +125,9 @@ function describe(xml, p, sheet) {
     if (/<w:br\s+w:type="page"\s*\/>/.test(masked(px))) o.pb = true;
   }
   // a short fingerprint of how the paragraph looks (its properties and its runs', neighbouring runs that look alike counted as one): what lets a change of formatting alone show up as a change
-  o.look = fingerprint(`${PPR.exec(px)?.[0] || ''}\u0001${runs.map((r) => `${r.rpr}@${r.link?.id || ''}`).filter((v, n, all) => n === 0 || v !== all[n - 1]).join('\u0002')}`);
+  const mk = /<w:footnoteReference|<w:commentRangeStart/.test(px) ? marksOf(px) : null;
+  if (mk?.fn.length) o.fn = mk.fn; if (mk?.cm.length) o.cm = mk.cm;
+  o.look = fingerprint(`${PPR.exec(px)?.[0] || ''}\u0001${mk ? `${mk.fn.map((x) => `f${x.id}`)}${mk.cm.map((x) => `c${x.id}`)}` : ''}\u0001${runs.map((r) => `${r.rpr}@${r.link?.id || ''}`).filter((v, n, all) => n === 0 || v !== all[n - 1]).join('\u0002')}`);
   if (k.level) o.lvl = k.level;
   if (p.tbl) o.tbl = p.tbl;
   if (/<w:drawing|<w:pict/.test(masked(px))) { o.img = true; if (sheet) { const pics = picsOf(masked(px), sheet.media); if (pics.length) o.pics = pics; } }
@@ -144,8 +149,11 @@ export function model(buf, { format = false } = {}) {
   const ps = paragraphs(xml);
   const ids = all['word/styles.xml'] ? [...all['word/styles.xml'].toString('utf8').matchAll(/<w:style\s[^>]*w:styleId="([^"]*)"/g)].map((m) => m[1]) : [];
   const sheet = format ? Object.assign(styleSheet(all['word/styles.xml']?.toString('utf8'), all['word/theme/theme1.xml']?.toString('utf8')), { numbering: numberingSheet(all['word/numbering.xml']?.toString('utf8')), links: linkTargets(all['word/_rels/document.xml.rels']?.toString('utf8')), media: mediaOf(all['word/_rels/document.xml.rels']?.toString('utf8'), all) }) : null;
-  return { paragraphs: ps.map((p) => describe(xml, p, sheet)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS, ...(format ? { page: pageOf(xml), header: readHeadFoot(all, xml, 'header'), footer: readHeadFoot(all, xml, 'footer') } : {}) };
+  return { paragraphs: ps.map((p) => describe(xml, p, sheet)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS, ...(format ? { page: pageOf(xml), header: readHeadFoot(all, xml, 'header'), footer: readHeadFoot(all, xml, 'footer'), notes: readNotes(all), tables: tablesOf(xml, all['word/styles.xml']?.toString('utf8') || ''), boxes: (xml.match(/<wps:txbx\b/g) || xml.match(/<w:txbxContent\b/g) || []).length } : {}) };
 }
+
+/** The footnotes and comments of a document: { footnotes: [{ id, text }], comments: [{ id, author, date, text }] }. */
+export function notesOf(buf) { return readNotes(open(buf).all); }
 
 /* ---------- changing one paragraph's text ---------- */
 
@@ -243,7 +251,7 @@ export function edit(buf, edits) {
   const textOf = (s) => atoms(s).map((x) => x.text).join('');
   const ctx = { get: (n) => all[n]?.toString('utf8'), set: (n, v) => { if (!(n in all)) names.push(n); all[n] = Buffer.from(v, 'utf8'); }, put: (n, b) => { if (!(n in all)) names.push(n); all[n] = b; }, names: () => names, needR: false };
   const list = Array.isArray(edits) ? edits : [];
-  const usedHF = new Set(), refs = []; // header and footer edits: one of each per call; new parts need a reference in the last section
+  const usedHF = new Set(), refs = [], pageOps = []; // header and footer edits: one of each per call; new parts need a reference in the last section
   // a row, a column or a whole table changes the XML between paragraphs, so it is done on its own (the numbers in one call mean the paragraphs as they were)
   const whole = list.find((e) => e && ['tablerow', 'tablecol', 'tabledelete'].includes(e.op));
   if (whole) {
@@ -363,6 +371,33 @@ export function edit(buf, edits) {
       const next = resizePicture(px[n], Number.isInteger(e.index) ? e.index : 0, e.width, textWidth(xml) / 20);
       if (next === null) { notes.push(`Paragraph ${n} has no picture${Number.isInteger(e.index) ? ` number ${e.index}` : ''}.`); continue; }
       if (next !== px[n]) { px[n] = next; done.push(`paragraph ${n} picture size`); }
+    } else if (e.op === 'footnote') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      if (typeof e.text !== 'string') { notes.push('A footnote needs text (it can be empty: "").'); continue; }
+      let pos;
+      if (typeof e.find === 'string') { const t = textOf(px[n]), i = e.find ? t.indexOf(e.find) : -1; if (i < 0) { notes.push(`Paragraph ${n} does not contain ${JSON.stringify(e.find)}.`); continue; } pos = i + e.find.length; }
+      else if (e.at === undefined) pos = textOf(px[n]).length; else if (Number.isInteger(e.at) && e.at >= 0) pos = e.at; else { notes.push('"at" must be a character position in the paragraph.'); continue; }
+      const r = addFootnote(ctx, px[n], pos, e.text); if (typeof r === 'string') { notes.push(r); continue; }
+      px[n] = r.px; done.push(`footnote ${r.id} in paragraph ${n}`);
+    } else if (e.op === 'footnotetext') {
+      if (typeof e.text !== 'string' || !Number.isInteger(e.id)) { notes.push('A footnote text change needs id (a number) and text.'); continue; }
+      const r = setFootnote(ctx, e.id, e.text); if (r) { notes.push(r); continue; } done.push(`footnote ${e.id} text`);
+    } else if (e.op === 'footnotedelete') {
+      if (!Number.isInteger(e.id) || !removeFootnote(ctx, e.id)) { notes.push(`There is no footnote ${JSON.stringify(e.id)}.`); continue; }
+      for (const p of ps) px[p.index] = stripMarks(px[p.index], 'fn', e.id); done.push(`footnote ${e.id} deleted`);
+    } else if (e.op === 'comment') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      if (typeof e.text !== 'string' || !e.text.trim()) { notes.push('A comment needs text.'); continue; }
+      const sp = spans(e, n); if (!sp) continue; const len = textOf(px[n]).length;
+      const r = addComment(ctx, px[n], sp[0][0] ?? 0, Math.min(sp[0][1] ?? len, len), { text: e.text, author: typeof e.author === 'string' && e.author ? e.author : 'You', date: typeof e.date === 'string' ? e.date : undefined });
+      if (typeof r === 'string') { notes.push(`Paragraph ${n}: ${r}`); continue; }
+      px[n] = r.px; done.push(`comment ${r.id} on paragraph ${n}`);
+    } else if (e.op === 'commentdelete') {
+      if (!Number.isInteger(e.id) || !removeComment(ctx, e.id)) { notes.push(`There is no comment ${JSON.stringify(e.id)}.`); continue; }
+      for (const p of ps) px[p.index] = stripMarks(px[p.index], 'cm', e.id); done.push(`comment ${e.id} deleted`);
+    } else if (e.op === 'page') {
+      const [o, bad] = checkPage(e); notes.push(...bad); if (bad.length || !Object.keys(o).length) continue;
+      pageOps.push(o); done.push('page setup');
     } else if (e.op === 'header' || e.op === 'footer') {
       if (typeof e.text !== 'string') { notes.push(`A ${e.op} needs text (use {page} for the page number and {pages} for the page count).`); continue; }
       if (e.al !== undefined && !['left', 'center', 'right', 'justify'].includes(e.al)) { notes.push('"al" must be left, center, right or justify.'); continue; }
@@ -370,7 +405,7 @@ export function edit(buf, edits) {
       const r = writeHeadFoot(ctx, all, xml, e.op, e.text, e.al);
       if (r.note) { notes.push(r.note); continue; }
       usedHF.add(e.op); if (r.ref) refs.push(r.ref); done.push(`${e.op} text`);
-    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, header, footer, tablerow, tablecol or tabledelete.`);
+    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, footnote, footnotetext, footnotedelete, comment, commentdelete, page, header, footer, tablerow, tablecol or tabledelete.`);
   }
   if (!done.length) return { buf: null, done, notes };
   // put the document back together from the original pieces: what lies between the paragraphs is copied as it was
@@ -382,7 +417,7 @@ export function edit(buf, edits) {
     cursor = p.end;
   }
   out += xml.slice(cursor);
-  out = addRefs(out, refs);
+  out = addRefs(out, refs); for (const o of pageOps) out = setPage(out, o);
   if (ctx.needR && !/<w:document\b[^>]*\sxmlns:r=/.test(out)) out = out.replace(/<w:document\b/, '<w:document xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"');
   all[PART] = Buffer.from(out, 'utf8');
   return { buf: zip(names.map((n) => ({ name: n, data: all[n] }))), done, notes };

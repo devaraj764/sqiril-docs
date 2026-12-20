@@ -23,7 +23,7 @@ export function addRel(ctx, type, target, external = false) {
   ctx.set(RELS_PART, xml.replace('</Relationships>', `<Relationship Id="${id}" Type="${REL}${type}" Target="${esc(target)}"${external ? ' TargetMode="External"' : ''}/></Relationships>`));
   return id;
 }
-function addOverride(ctx, part, type) {
+export function addOverride(ctx, part, type) {
   let xml = ctx.get(TYPES_PART) ?? `${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>`;
   if (xml.includes(`PartName="/${part}"`)) return;
   xml = xml.replace(/<Types([^>]*)\/>/, '<Types$1></Types>');

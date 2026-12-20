@@ -113,6 +113,41 @@ export function setupRich(app) {
     const on = ts.flatMap((t) => covers(para(t.i)?.runs || [], ...range(t), (f) => !!f[kind]));
     format({ va: on.length && on.every(Boolean) ? null : kind });
   }
+  /** A comment on the selected words: asks for its text, then leaves it beside the text. */
+  function comment() {
+    const c = current(); if (!c || multi.a >= 0) { say('Select the words the comment is about.', true); return; }
+    const t = text(c.i); const from = c.from, to = c.to > c.from ? c.to : (wordAt(t, c.from)?.[1] ?? 0), start = c.to > c.from ? c.from : (wordAt(t, c.from)?.[0] ?? 0);
+    if (!(to > start)) { say('Select the words the comment is about.', true); return; }
+    bar.popover(document.querySelector('[data-key="insert"]'), (p) => {
+      const box = el('textarea', { placeholder: 'Write a comment', className: 'urlbox', rows: 3 }); box.setAttribute('aria-label', 'Comment');
+      const go = el('button', { type: 'button', className: 'wide', textContent: 'Comment' });
+      const apply = () => { const v = box.value.trim(); if (!v) return; bar.close(); run([{ op: 'comment', paragraph: c.i, from: start, to, text: v, author: 'You' }], { then: () => app.showComments?.() }); };
+      go.onclick = apply; box.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); apply(); } };
+      p.append(box, go); setTimeout(() => box.focus(), 0);
+    });
+  }
+  /** A footnote at the caret (or the end of the selection): the note's text is typed in the list under the page. */
+  function footnote() {
+    const c = current(); if (!c || multi.a >= 0) { say('Click where the footnote mark should go first.', true); return; }
+    run([{ op: 'footnote', paragraph: c.i, at: c.to, text: '' }], { then: () => setTimeout(() => { const f = [...page.querySelectorAll('.fnotes .ft')].pop(); f?.focus(); }, 30) });
+  }
+  /** A symbol or the date typed at the caret. */
+  function type(chars) {
+    const c = current(); if (!c || multi.a >= 0) { say('Click where it should go first.', true); return; }
+    select(c.i, c.from, c.to); document.execCommand('insertText', false, chars);
+  }
+  /** Page size, orientation and margins, from a small form. */
+  function pageSetup() {
+    bar.popover(document.querySelector('[data-key="insert"]'), (p) => {
+      const sel = (label, opts, v) => { const w = el('label', { className: 'pf' }, el('span', { textContent: label })), x = el('select'); for (const [val, t] of opts) x.append(new Option(t, val)); x.value = v; w.append(x); p.append(w); return x; };
+      const pg = state.page || { w: 612, h: 792, ml: 72 }, land = pg.w > pg.h, short = Math.min(pg.w, pg.h), long = Math.max(pg.w, pg.h);
+      const near = (a, b) => Math.abs(a - b) < 3, sz = near(short, 595.3) ? 'a4' : near(short, 419.55) ? 'a5' : near(long, 1008) ? 'legal' : 'letter';
+      const size = sel('Paper', [['letter', 'Letter'], ['a4', 'A4'], ['legal', 'Legal'], ['a5', 'A5']], sz), ori = sel('Orientation', [['portrait', 'Portrait'], ['landscape', 'Landscape']], land ? 'landscape' : 'portrait');
+      const mar = sel('Margins', [['narrow', 'Narrow (0.5 in)'], ['normal', 'Normal (1 in)'], ['wide', 'Wide (1.5 in)']], pg.ml <= 40 ? 'narrow' : pg.ml >= 100 ? 'wide' : 'normal');
+      const go = el('button', { type: 'button', className: 'wide', textContent: 'Apply' }); go.onclick = () => { bar.close(); run([{ op: 'page', size: size.value, orientation: ori.value, margins: mar.value }]); };
+      p.append(go);
+    });
+  }
   function pageNumber(al) {
     const f = state.footer || { text: '' };
     if (/\{page\}/.test(f.text)) { say('The footer already has a page number.'); return; }
@@ -168,7 +203,7 @@ export function setupRich(app) {
   }
   function picture() { const input = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif' }); input.onchange = () => { const f = input.files?.[0]; if (f) addPicture(f); }; input.click(); }
 
-  const bar = buildBar({ undo: () => step('doc_step_back'), redo: () => step('doc_step_forward'), picture, pageNumber, script, style, format, toggle, para: layout, indent, list, link, clear, size, table: (rows, cols) => insert('table', { rows, cols }), insert: (op) => insert(op), find: () => openFind() });
+  const bar = buildBar({ undo: () => step('doc_step_back'), redo: () => step('doc_step_forward'), picture, pageNumber, comment, footnote, type, pageSetup, script, style, format, toggle, para: layout, indent, list, link, clear, size, table: (rows, cols) => insert('table', { rows, cols }), insert: (op) => insert(op), find: () => openFind() });
   const tools = $('tools2'); tools.append(bar.bar);
 
   /* ---- tables: the row and column tools show while the caret is in a table ---- */

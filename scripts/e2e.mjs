@@ -285,6 +285,68 @@ try {
   ok('Superscript is written to the file and the button shows it', /<w:vertAlign w:val="superscript"\/>/.test(doc()) && await frame.$eval(bar('sup'), (b) => b.classList.contains('on')));
   await page.screenshot({ path: path.join(OUT, '5-features.png') });
 
+  // tables laid out as the file says, footnotes, comments, outline, zoom and page setup
+  const full = path.join(docs, 'full.docx');
+  const tcx = (t, pr = '') => `<w:tc>${pr ? `<w:tcPr>${pr}</w:tcPr>` : ''}<w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:tc>`;
+  fs.writeFileSync(full, zip([
+    { name: '[Content_Types].xml', data: '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="x"/></Types>' },
+    { name: 'word/_rels/document.xml.rels', data: '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>' },
+    { name: 'word/styles.xml', data: `<w:styles ${W}><w:style w:styleId="Heading1"/><w:style w:styleId="Heading2"/></w:styles>` },
+    { name: 'word/document.xml', data: `<?xml version="1.0"?><w:document ${W}><w:body>`
+      + '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Budget overview</w:t></w:r></w:p>'
+      + '<w:p><w:r><w:t>Revenue grew in March and April.</w:t></w:r></w:p>'
+      + '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Details</w:t></w:r></w:p>'
+      + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>${tcx('Wide', '<w:gridSpan w:val="2"/><w:shd w:val="clear" w:fill="FFEE00"/>')}${tcx('R1')}</w:tr><w:tr>${tcx('Tall', '<w:vMerge w:val="restart"/>')}${tcx('x')}${tcx('y')}</w:tr><w:tr>${tcx('', '<w:vMerge/>')}${tcx('z')}${tcx('w')}</w:tr></w:tbl>`
+      + '<w:p><w:r><w:t>Closing words.</w:t></w:r></w:p>'
+      + '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>' },
+  ]));
+  const fullDoc = () => unzip(fs.readFileSync(full), () => true)['word/document.xml'].toString(), fullPart = (n) => unzip(fs.readFileSync(full), () => true)[n]?.toString() ?? '';
+  await frame.click('#back'); await frame.waitForSelector('.file', { timeout: 10000 });
+  await frame.evaluate(() => [...document.querySelectorAll('.file')].find((b) => b.querySelector('b').textContent === 'full.docx').click());
+  await frame.waitForSelector('#page .docTable', { timeout: 15000 });
+  const tds = await frame.$$eval('#page .docTable td', (t) => t.map((c) => ({ t: c.textContent.trim(), cs: c.colSpan, rs: c.rowSpan, bg: c.style.background })));
+  ok('merged cells are drawn merged: two columns wide, two rows tall, shaded', tds[0]?.cs === 2 && /255, 238, 0|ffee00/i.test(tds[0].bg) && tds.find((c) => c.t === 'Tall')?.rs === 2 && tds.length === 7, JSON.stringify(tds));
+  ok('column widths are the file\'s (three columns, the middle widest)', await frame.$$eval('#page .docTable col', (c) => c.map((x) => x.style.width).join()) === '100pt,150pt,50pt');
+  ok('a table with no borders in its file is drawn without them', await frame.$eval('#page .docTable', (t) => t.classList.contains('nob')));
+  await frame.click('#outlineBtn'); await sleep(200);
+  ok('the outline lists the headings', await frame.$$eval('#outlineList .olink', (b) => b.map((x) => x.textContent).join('|')) === 'Budget overview|Details');
+  await frame.click('#outlineList .olink:last-child'); await sleep(300);
+  ok('clicking an outline entry marks that heading', await frame.$eval('#page .para.flash', (e) => e.textContent).catch(() => '') === 'Details');
+  await frame.select('#zoom', '0.5'); await sleep(200);
+  ok('the zoom box scales the page', await frame.$eval('#page', (e) => e.style.zoom) === '0.5');
+  await frame.select('#zoom', 'fit');
+  // footnote through the Insert menu, its text typed under the page
+  await frame.click('#page .para[data-i="1"]'); await page.keyboard.down('Control'); await page.keyboard.press('End'); await page.keyboard.up('Control');
+  await frame.click(bar('insert')); await frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent === 'Footnote').click()); await settle();
+  ok('Insert > Footnote adds a footnote mark after the caret and a note under the page', /<w:footnoteReference w:id="1"\/>/.test(fullDoc()) && await frame.$$eval('#page .fnotes .ft', (x) => x.length) === 1 && await frame.$eval('#page .para[data-i="1"] .fnref', (e) => e.dataset.n) === '1');
+  await page.keyboard.type('Source: finance team'); await sleep(2300);
+  ok('text typed in the footnote is saved into the file', /Source: finance team/.test(fullPart('word/footnotes.xml')) && !/Revenue grew in March and April\.Source/.test(fullDoc()));
+  ok('the footnote mark did not change the paragraph text', (await call('doc_read', { path: full })).includes('Revenue grew in March and April. [footnote 1]'));
+  // a comment from the Copilot appears beside the text with its words marked
+  await call('doc_apply', { path: full, label: 'Ask about the figure', edits: [{ op: 'comment', paragraph: 1, find: 'Revenue grew', text: 'Is this the audited figure?', author: 'Copilot' }] });
+  await frame.waitForSelector('#comments .cmt', { timeout: 15000 });
+  ok('a comment shows in the comments panel with its author, the words and its text', await frame.$eval('#comments .cmt', (c) => /Copilot/.test(c.textContent) && /Revenue grew/.test(c.textContent) && /audited figure/.test(c.textContent)));
+  ok('the words a comment is about are marked in the text', await frame.$eval('#page .para[data-i="1"] .cm', (e) => e.textContent) === 'Revenue grew');
+  await frame.click('#comments .cmt button:last-child'); await settle();
+  ok('Delete removes the comment and its markers from the file', !/commentRange/.test(fullDoc()) && !/audited figure/.test(fullPart('word/comments.xml')));
+  // a comment from the person: select words, Insert > Comment
+  await pick(1, 0, 7); await frame.click(bar('insert')); await frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent === 'Comment…').click());
+  await frame.waitForSelector('.pop textarea', { timeout: 5000 }); await frame.type('.pop textarea', 'Check March'); await frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent === 'Comment').click()); await settle();
+  ok('Insert > Comment on the selected words saves a comment by You', /w:author="You"/.test(fullPart('word/comments.xml')) && /Check March/.test(fullPart('word/comments.xml')) && await frame.$$eval('#comments .cmt', (x) => x.length) === 1);
+  // page setup
+  await frame.click(bar('insert')); await frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent === 'Page setup…').click());
+  await frame.waitForSelector('.pop select', { timeout: 5000 });
+  await frame.evaluate(() => { const sels = document.querySelectorAll('.pop select'); sels[0].value = 'a4'; sels[1].value = 'landscape'; sels[2].value = 'narrow'; });
+  await frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent === 'Apply').click()); await settle();
+  ok('Page setup writes the paper, orientation and margins', /<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"\/>/.test(fullDoc()) && /w:left="720"/.test(fullDoc()));
+  ok('the page on screen follows the new size', await frame.$eval('#page', (e) => Math.round(parseFloat(e.dataset.w))) === Math.round(841.9 * 96 / 72));
+  await frame.click(bar('insert')); await frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent === 'Symbols').click());
+  await frame.waitForSelector('.pop .sym button', { timeout: 5000 });
+  await frame.click('#page .para[data-i="3"]'); await frame.click(bar('insert')); await frame.evaluate(() => [...document.querySelectorAll('.pop button')].find((b) => b.textContent === 'Symbols').click());
+  await frame.evaluate(() => [...document.querySelectorAll('.sym button')].find((b) => b.textContent === '€').click()); await sleep(2300);
+  ok('a symbol from the Symbols menu is typed at the caret and saved', /€/.test(fullDoc()));
+  await page.screenshot({ path: path.join(OUT, '6-notes.png') });
+
   // the window and the sandbox
   const blocked = await frame.evaluate(async () => { try { await fetch('https://example.com/', { mode: 'no-cors' }); return false; } catch { return true; } });
   ok('the frame cannot reach the network', blocked);
