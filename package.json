@@ -1,6 +1,6 @@
 {
   "name": "sqiril-docs",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "A Word (.docx) editor app for Sqiril Copilot: open a document, edit it yourself, and review the Copilot's edits with Keep and Undo.",
   "type": "module",
