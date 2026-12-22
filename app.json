@@ -88,6 +88,36 @@
       "name": "doc_media",
       "does": "Fetch one picture of a document so the editor can show it",
       "changes": false
+    },
+    {
+      "name": "doc_outline",
+      "does": "The headings of a document with their paragraph numbers, so the Copilot reads only the part it needs",
+      "changes": false
+    },
+    {
+      "name": "doc_find",
+      "does": "Find a word or phrase in a document: every place, with the paragraph number and a line of context",
+      "changes": false
+    },
+    {
+      "name": "doc_stats",
+      "does": "Words, characters, paragraphs, headings, tables, pictures, comments and the page size of a document",
+      "changes": false
+    },
+    {
+      "name": "doc_tables",
+      "does": "Every table of a document as a grid of cell text, with the paragraph number of each cell",
+      "changes": false
+    },
+    {
+      "name": "doc_comments",
+      "does": "The comments of a document: author, text and the paragraph each is on",
+      "changes": false
+    },
+    {
+      "name": "doc_create",
+      "does": "Make a new Word document from simple markdown in a folder you may change; never replaces a file unless asked",
+      "changes": true
     }
   ]
 }

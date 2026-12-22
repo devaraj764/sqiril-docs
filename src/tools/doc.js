@@ -8,6 +8,7 @@ import { diff, edit, model, notesOf } from '../office/docx.js';
 import * as history from '../office/history.js';
 import { unzip } from '../office/extract.js';
 import { MIME, mediaOf } from '../office/images.js';
+import look, { fmtLine } from './doc-look.js';
 
 const DOCX = /\.docx$/i, PICTURE = /\.(png|jpe?g|gif)$/i;
 const SKIP = new Set(['node_modules', '.git', 'Sqiril undo', 'Deleted by Sqiril']);
@@ -86,12 +87,12 @@ export default [
   {
     name: 'doc_read', readOnly: true,
     description: 'Read a Word document as numbered paragraphs, one per line: "[3] (Heading 1) text". The numbers are what doc_apply uses. Table cells are marked with their table, row and column; pictures are marked, not shown. Give from and to to read part of a long document. It reads the text only, not headers, footers or text boxes.',
-    inputSchema: { type: 'object', properties: { path: prop, from: { type: 'integer', description: 'The first paragraph number to read (default 0).' }, to: { type: 'integer', description: 'The last paragraph number to read (default: as many as fit).' } }, required: ['path'] },
-    run: async ({ path: p, from = 0, to }) => {
-      const { m } = open(p), n = m.paragraphs.length;
+    inputSchema: { type: 'object', properties: { path: prop, from: { type: 'integer', description: 'The first paragraph number to read (default 0).' }, to: { type: 'integer', description: 'The last paragraph number to read (default: as many as fit).' }, formatting: { type: 'boolean', description: 'Also show how each paragraph looks: font, size, bold, colour, alignment, spacing.' } }, required: ['path'] },
+    run: async ({ path: p, from = 0, to, formatting }) => {
+      const o = open(p), m = formatting === true ? model(o.buf, { format: true }) : o.m, n = m.paragraphs.length;
       const lo = Math.max(0, Number.isInteger(from) ? from : 0), hi = Math.min(n - 1, Number.isInteger(to) ? to : n - 1);
       const lines = []; let size = 0, stopped = -1;
-      for (let i = lo; i <= hi; i++) { const l = line(m.paragraphs[i]); if (size + l.length > READ_MAX && lines.length) { stopped = i; break; } lines.push(l); size += l.length + 1; }
+      for (let i = lo; i <= hi; i++) { const l = formatting === true ? `${line(m.paragraphs[i])}${fmtLine(m.paragraphs[i]) ? ` {${fmtLine(m.paragraphs[i])}}` : ''}` : line(m.paragraphs[i]); if (size + l.length > READ_MAX && lines.length) { stopped = i; break; } lines.push(l); size += l.length + 1; }
       let out = lines.join('\n') || (n ? 'No paragraphs in that range.' : 'The document has no text.');
       if (stopped >= 0) out += `\n[cut at paragraph ${stopped}: the document has ${n} paragraphs. Ask for from: ${stopped} to read on.]`;
       else if (m.cut) out += '\n[the document is longer than this tool reads]';
@@ -179,4 +180,5 @@ export default [
     inputSchema: { type: 'object', properties: { path: prop, change: { type: 'string', description: 'The id of the change.' } }, required: ['path', 'change'] },
     run: async ({ path: p, change }) => { changes.keep(resolveInside(p), String(change)); return 'Kept.'; },
   },
+  ...look,
 ];
