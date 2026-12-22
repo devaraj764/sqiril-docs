@@ -23,15 +23,15 @@ function paintList() {
   const box = $('files'), shown = select(ex.files, ex), groups = foldersOf(ex.files);
   $('tools').hidden = !ex.files.length;
   $('count').textContent = ex.files.length ? `${shown.length === ex.files.length ? shown.length : `${shown.length} of ${ex.files.length}`} file${ex.files.length === 1 ? '' : 's'}${ex.more ? ' (the newest)' : ''}` : '';
-  $('folders').replaceChildren(...(groups.length > 1 ? [{ dir: '', label: 'All', count: ex.files.length }, ...groups] : []).map((g) => {
+  $('folders').replaceChildren(...(groups.length > 1 ? [{ dir: '', label: 'All', count: ex.files.length }, ...groups] : []).map((g, gi) => {
     const chip = el('button', { type: 'button', className: 'chip' }, g.label, el('i', { textContent: String(g.count) }));
-    chip.title = g.dir || 'Every folder'; chip.setAttribute('aria-pressed', String(ex.dir === g.dir));
+    chip.title = g.dir || 'Every folder'; chip.dataset.testid = `docs-folder-${gi}`; chip.setAttribute('aria-pressed', String(ex.dir === g.dir));
     chip.onclick = () => { ex.dir = g.dir; paintList(); }; return chip;
   }));
   if (!ex.files.length) { box.replaceChildren(el('p', { className: 'muted empty', textContent: 'No Word files (.docx) in the folders you chose for this app. Add a folder on the Apps page.' })); return; }
   if (!shown.length) { box.replaceChildren(el('p', { className: 'muted empty', textContent: ex.q.trim() ? `No document matches "${ex.q.trim()}".` : 'No document in this folder.' })); return; }
-  box.replaceChildren(...shown.map((f) => {
-    const b = el('button', { type: 'button', className: 'file' });
+  box.replaceChildren(...shown.map((f, fi) => {
+    const b = el('button', { type: 'button', className: 'file' }); b.dataset.testid = `docs-file-${fi}`;
     const ico = el('span', { className: 'ico' }); ico.innerHTML = ICON;
     const where = foldersOf([f])[0].label;
     b.append(ico, el('span', { className: 'txt' }, el('b', { textContent: cleanName(f) }), el('span', { className: 'muted', textContent: `${where} · ${ago(f.modified)} · ${sizeLabel(f.size)}` })));
@@ -40,6 +40,7 @@ function paintList() {
 }
 
 async function showList() {
+  state.sqiril?.setFile?.(null); // the window's address goes back to the file list
   state.file = null; stopWatching();
   $('book').hidden = true; $('side').hidden = true; $('changesBtn').hidden = true; rich?.show(false); $('picker').hidden = false; $('title').textContent = 'Docs'; say(''); $('back').hidden = true; $('cut').hidden = true;
   $('files').replaceChildren(el('p', { className: 'muted empty', textContent: 'Looking for Word files…' }));
@@ -106,7 +107,7 @@ function hfEl(kind, h) {
 
 function paragraphEl(p, marked) {
   const d = el('div', { className: `${kindClass(p)}${marked.has(p.i) ? ' hl' : ''}${p.text ? '' : ' empty'}` });
-  d.dataset.i = String(p.i); d.dataset.hint = p.img ? 'Picture' : 'Type here';
+  d.dataset.i = String(p.i); d.dataset.para = String(p.i); d.dataset.testid = `docs-para-${p.i}`; d.dataset.hint = p.img ? 'Picture' : 'Type here';
   if (p.fmt) {
     d.style.cssText = paraStyle(p.fmt, !p.text);
     // the words, in pieces cut where a footnote mark sits or a comment starts or ends; a comment's words are marked, a footnote gets its number
@@ -244,6 +245,7 @@ async function loadFile(path, { keepPlace = true } = {}) {
 }
 
 async function openFile(path, shownName) {
+  state.sqiril?.setFile?.(path); // the window's address follows the file, so a reload comes back to it
   $('picker').hidden = true; $('book').hidden = false; say('Opening…'); $('back').hidden = false; state.lastTurns = -1; state.sideOpen = false; state.cmOpen = false; state.lastComments = -1;
   try { await loadFile(path, { keepPlace: false }); $('title').textContent = shownName || state.file.name; rich?.show(true); say('Saved'); startWatching(); }
   catch (e) { say(String(e.message || e), true); showList(); }
@@ -374,7 +376,7 @@ function renderComments() {
   box.replaceChildren(...list.map((c) => {
     const anchor = state.paras.flatMap((p) => (p.cm || []).filter((x) => x.id === c.id).map((x) => p.text.slice(x.from, x.to)))[0];
     const card = el('section', { className: 'turn cmt' }); card.dataset.id = String(c.id);
-    const del = el('button', { type: 'button', className: 'quiet', textContent: 'Delete' }), go = el('button', { type: 'button', className: 'quiet', textContent: 'Show in text' });
+    const del = el('button', { type: 'button', className: 'quiet', textContent: 'Delete' }), go = el('button', { type: 'button', className: 'quiet', textContent: 'Show in text' }); del.dataset.testid = `docs-comment-delete-${c.id}`; go.dataset.testid = `docs-comment-show-${c.id}`;
     del.onclick = () => send([{ op: 'commentdelete', id: c.id }], { reload: true });
     go.onclick = () => { const t = $('page').querySelector(`.cm[data-cm~="${c.id}"]`); if (t) { t.scrollIntoView({ block: 'center' }); t.classList.add('flash'); setTimeout(() => t.classList.remove('flash'), 1500); } };
     card.append(el('h3', { textContent: c.author || 'Someone' }), el('p', { className: 'muted', textContent: when(c.date) }), ...(anchor ? [el('blockquote', { className: 'quote', textContent: short(anchor, 120) })] : []), el('p', { className: 'ctext', textContent: c.text }), el('div', { className: 'row' }, go, del));
@@ -386,7 +388,7 @@ function renderComments() {
 function renderOutline() {
   const heads = state.paras.filter((p) => /^(title|h[1-6])$/.test(p.k) && p.text.trim());
   $('outlineList').replaceChildren(...(heads.length ? heads.map((p) => {
-    const b = el('button', { type: 'button', className: 'olink', textContent: short(p.text.trim(), 60) }); b.style.paddingLeft = `${p.k === 'title' ? 0 : (Number(p.k[1]) - 1) * 12}px`; b.title = p.text.trim();
+    const b = el('button', { type: 'button', className: 'olink', textContent: short(p.text.trim(), 60) }); b.style.paddingLeft = `${p.k === 'title' ? 0 : (Number(p.k[1]) - 1) * 12}px`; b.title = p.text.trim(); b.dataset.testid = `docs-outline-${p.i}`;
     b.onclick = () => { const e = paraEl(p.i); if (e) { e.scrollIntoView({ block: 'start' }); e.classList.add('flash'); setTimeout(() => e.classList.remove('flash'), 1200); } }; return b;
   }) : [el('p', { className: 'muted', textContent: 'No headings yet. Give a paragraph a heading style and it appears here.' })]));
 }
@@ -419,7 +421,7 @@ function renderChanges() {
         if (/changed after/.test(text)) { msg.textContent = 'You changed the file after this, so undoing it would lose those edits.'; const b = el('button', { type: 'button', textContent: 'Undo anyway' }); b.onclick = () => act('doc_undo', true); msg.append(' ', b); } else msg.textContent = text;
       } finally { state.busy = false; }
     };
-    const keep = el('button', { type: 'button', textContent: 'Keep' }), undo = el('button', { type: 'button', className: 'quiet', textContent: 'Undo' });
+    const keep = el('button', { type: 'button', textContent: 'Keep' }), undo = el('button', { type: 'button', className: 'quiet', textContent: 'Undo' }); keep.dataset.testid = 'docs-keep'; undo.dataset.testid = 'docs-undo';
     keep.onclick = () => act('doc_keep'); undo.onclick = () => act('doc_undo');
     card.append(ul, el('div', { className: 'row' }, keep, undo), msg); return card;
   }));

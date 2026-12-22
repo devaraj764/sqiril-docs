@@ -7,21 +7,21 @@
 </head>
 <body>
 <header class="bar">
-  <button id="back" type="button" class="quiet" aria-label="Choose another file">Files</button>
+  <button id="back" data-testid="docs-back" type="button" class="quiet" aria-label="Choose another file">Files</button>
   <h1 id="title">Docs</h1>
-  <span id="words" class="muted words"></span>
-  <span id="status" class="status" role="status" aria-live="polite"></span>
-  <select id="zoom" aria-label="Zoom" hidden><option value="fit">Fit</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select>
-  <button id="outlineBtn" type="button" class="quiet" hidden aria-expanded="false" aria-controls="outline">Outline</button>
-  <button id="commentsBtn" type="button" class="quiet" hidden aria-expanded="false" aria-controls="side">Comments</button>
-  <button id="changesBtn" type="button" class="quiet" hidden aria-expanded="false" aria-controls="side">Copilot changes</button>
+  <span id="words" data-testid="docs-words" class="muted words"></span>
+  <span id="status" data-testid="docs-status" class="status" role="status" aria-live="polite"></span>
+  <select id="zoom" data-testid="docs-zoom" aria-label="Zoom" hidden><option value="fit">Fit</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option></select>
+  <button id="outlineBtn" data-testid="docs-outline-toggle" type="button" class="quiet" hidden aria-expanded="false" aria-controls="outline">Outline</button>
+  <button id="commentsBtn" data-testid="docs-comments-toggle" type="button" class="quiet" hidden aria-expanded="false" aria-controls="side">Comments</button>
+  <button id="changesBtn" data-testid="docs-changes-toggle" type="button" class="quiet" hidden aria-expanded="false" aria-controls="side">Copilot changes</button>
 </header>
 <div id="tools2" class="tools2" hidden></div>
-<div id="findbar" class="findbar" hidden>
-  <input id="fq" type="search" placeholder="Find" aria-label="Find" autocomplete="off"><input id="fr" type="text" placeholder="Replace with" aria-label="Replace with" autocomplete="off">
-  <label class="case"><input id="fcase" type="checkbox"> Match case</label><span id="fcount" class="muted"></span>
-  <button id="fprev" type="button" class="quiet small" aria-label="Previous match">&uarr;</button><button id="fnext" type="button" class="quiet small" aria-label="Next match">&darr;</button>
-  <button id="frep" type="button" class="quiet small">Replace</button><button id="frall" type="button" class="quiet small">Replace all</button><button id="fclose" type="button" class="quiet small" aria-label="Close find">&times;</button>
+<div id="findbar" data-testid="docs-findbar" class="findbar" hidden>
+  <input id="fq" data-testid="docs-find" type="search" placeholder="Find" aria-label="Find" autocomplete="off"><input id="fr" data-testid="docs-replace-with" type="text" placeholder="Replace with" aria-label="Replace with" autocomplete="off">
+  <label class="case"><input id="fcase" data-testid="docs-match-case" type="checkbox"> Match case</label><span id="fcount" class="muted"></span>
+  <button id="fprev" data-testid="docs-find-prev" type="button" class="quiet small" aria-label="Previous match">&uarr;</button><button id="fnext" data-testid="docs-find-next" type="button" class="quiet small" aria-label="Next match">&darr;</button>
+  <button id="frep" data-testid="docs-replace" type="button" class="quiet small">Replace</button><button id="frall" data-testid="docs-replace-all" type="button" class="quiet small">Replace all</button><button id="fclose" data-testid="docs-find-close" type="button" class="quiet small" aria-label="Close find">&times;</button>
 </div>
 <p id="cut" class="note" hidden></p>
 <main>
@@ -29,16 +29,16 @@
     <div class="explore">
       <div class="explore-head"><h2>Open a document</h2><span id="count" class="muted"></span></div>
       <div class="explore-tools" id="tools">
-        <input id="search" type="search" placeholder="Search by name or folder" aria-label="Search documents" autocomplete="off">
-        <select id="sort" aria-label="Sort by"><option value="recent">Recently changed</option><option value="name">Name</option><option value="size">Largest</option></select>
+        <input id="search" data-testid="docs-search" type="search" placeholder="Search by name or folder" aria-label="Search documents" autocomplete="off">
+        <select id="sort" data-testid="docs-sort" aria-label="Sort by"><option value="recent">Recently changed</option><option value="name">Name</option><option value="size">Largest</option></select>
       </div>
-      <div id="folders" class="chips" role="group" aria-label="Folders"></div>
-      <div id="files"></div>
+      <div id="folders" data-testid="docs-folders" class="chips" role="group" aria-label="Folders"></div>
+      <div id="files" data-testid="docs-files"></div>
     </div>
   </section>
-  <aside id="outline" hidden aria-label="Outline"><h2>Outline</h2><div id="outlineList"></div></aside>
-  <section id="book" hidden><article id="page" aria-label="Document"></article></section>
-  <aside id="side" hidden><section id="cmBox" hidden><h2>Comments</h2><div id="comments"></div></section><section id="chBox" hidden><h2>The Copilot's changes</h2><div id="changes"></div></section></aside>
+  <aside id="outline" data-testid="docs-outline" hidden aria-label="Outline"><h2>Outline</h2><div id="outlineList"></div></aside>
+  <section id="book" hidden><article id="page" data-testid="docs-page" aria-label="Document"></article></section>
+  <aside id="side" hidden><section id="cmBox" hidden><h2>Comments</h2><div id="comments" data-testid="docs-comments"></div></section><section id="chBox" hidden><h2>The Copilot's changes</h2><div id="changes" data-testid="docs-changes"></div></section></aside>
 </main>
 <script src="main.js"></script>
 </body>

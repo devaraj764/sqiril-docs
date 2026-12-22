@@ -61,9 +61,9 @@ const ICON = {
  */
 export function buildBar(h) {
   const bar = document.createElement('div'); bar.className = 'fbar'; bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', 'Formatting');
-  const btn = (key, label, html, on) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'tb'; b.dataset.key = key; b.title = label; b.setAttribute('aria-label', label); b.innerHTML = html; b.onmousedown = (e) => e.preventDefault(); b.onclick = on; return b; };
+  const btn = (key, label, html, on) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'tb'; b.dataset.key = key; b.dataset.testid = `docs-${key}`; b.title = label; b.setAttribute('aria-label', label); b.innerHTML = html; b.onmousedown = (e) => e.preventDefault(); b.onclick = on; return b; };
   const sep = () => { const s = document.createElement('span'); s.className = 'sep'; return s; };
-  const field = (tag, key, label, cls) => { const e = document.createElement(tag); e.className = cls || ''; e.dataset.key = key; e.title = label; e.setAttribute('aria-label', label); return e; };
+  const field = (tag, key, label, cls) => { const e = document.createElement(tag); e.className = cls || ''; e.dataset.key = key; e.dataset.testid = `docs-${key}`; e.title = label; e.setAttribute('aria-label', label); return e; };
   let pop = null;
   const close = () => { pop?.remove(); pop = null; };
   const open = (anchor, build) => {

@@ -54,7 +54,7 @@ Planned look: shadcn/ui (preset nova, as the Sheets screen and the panel), Tailw
 
 ## Identifiers (so the Copilot and tests can find a control without guessing)
 Every control has `data-testid="docs-<thing>"` plus an accessible name (`aria-label`) and a role.
-`docs-back`, `docs-search`, `docs-sort`, `docs-file-<n>`, `docs-bold`, `docs-italic`, `docs-underline`, `docs-style`, `docs-font`, `docs-size`, `docs-color`, `docs-align-<left|center|right|justify>`, `docs-list-<bullet|number>`, `docs-link`, `docs-table`, `docs-image`, `docs-find`, `docs-outline-toggle`, `docs-comments-toggle`, `docs-changes-toggle`, `docs-zoom`, `docs-page`, `docs-keep-<id>`, `docs-undo-<id>`. A paragraph is `data-para="<n>"` (the same number `doc_read` uses).
+`docs-back`, `docs-search`, `docs-sort`, `docs-file-<n>`, `docs-bold`, `docs-italic`, `docs-underline`, `docs-style`, `docs-font`, `docs-size`, `docs-color`, `docs-align-<left|center|right|justify>`, `docs-list-<bullet|number>`, `docs-link`, `docs-table`, `docs-image`, `docs-find`, `docs-outline-toggle`, `docs-comments-toggle`, `docs-changes-toggle`, `docs-zoom`, `docs-page`, `docs-keep`, `docs-undo` (on each Copilot change card). A paragraph is `data-para="<n>"` (the same number `doc_read` uses).
 
 ## Address
 An opened file lives at `/open/docs?file=at:<path>` (the screen tells its window through `setFile`), so a reload returns to the same file.
