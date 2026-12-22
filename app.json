@@ -121,8 +121,13 @@
     },
     {
       "name": "doc_export",
-      "does": "Save a Word document as a Markdown file next to it (or where you say); the Word file is not changed",
+      "does": "Save a Word document as a Markdown or simple PDF file next to it (or where you say); the Word file is not changed",
       "changes": true
+    },
+    {
+      "name": "doc_suggestions",
+      "does": "The suggestions (tracked changes) waiting in a document: who, what and where",
+      "changes": false
     }
   ]
 }

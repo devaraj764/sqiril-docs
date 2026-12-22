@@ -1,6 +1,7 @@
 // The page of a document: its size, orientation and margins, kept in the last section's <w:sectPr>. Changing them patches that one element.
 const SIZES = { letter: [12240, 15840], a4: [11906, 16838], legal: [12240, 20160], a5: [8391, 11906] };
 const MARGINS = { narrow: 720, normal: 1440, wide: 2160 };
+export const TYPES = { nextPage: 'nextPage', continuous: 'continuous', evenPage: 'evenPage', oddPage: 'oddPage' };
 const attr = (x, n) => { const v = new RegExp(`w:${n}="(\\d+)"`).exec(x || '')?.[1]; return v === undefined ? undefined : Number(v); };
 
 /** Check page options: { size: letter | a4 | legal | a5, orientation: portrait | landscape, margins: narrow | normal | wide | { top, right, bottom, left } in points }. Returns [options, notes]. */
@@ -13,6 +14,7 @@ export function checkPage(e) {
     else if (e.margins && typeof e.margins === 'object' && ['top', 'right', 'bottom', 'left'].every((k) => e.margins[k] === undefined || (Number.isFinite(e.margins[k]) && e.margins[k] >= 0 && e.margins[k] <= 288))) o.margins = Object.fromEntries(Object.entries(e.margins).filter(([k]) => ['top', 'right', 'bottom', 'left'].includes(k)).map(([k, v]) => [k, Math.round(v * 20)]));
     else notes.push('"margins" must be narrow, normal, wide, or { top, right, bottom, left } in points (0 to 288).');
   }
+  if (e.type !== undefined) { if (TYPES[e.type]) o.type = e.type; else notes.push('"type" must be nextPage, continuous, evenPage or oddPage.'); }
   if (e.columns !== undefined) { if (Number.isInteger(e.columns) && e.columns >= 1 && e.columns <= 4) o.columns = e.columns; else notes.push('"columns" must be 1, 2, 3 or 4.'); }
   if (!Object.keys(o).length && !notes.length) notes.push('A page change needs size, orientation, margins or columns.');
   return [o, notes];
@@ -24,6 +26,7 @@ export function setPage(xml, o) {
   if (i < 0 || j < 0) { xml = xml.replace(/<\/w:body>/, '<w:sectPr></w:sectPr></w:body>'); i = xml.lastIndexOf('<w:sectPr'); j = xml.indexOf('</w:sectPr>', i); }
   const open = /^<w:sectPr\b[^>]*>/.exec(xml.slice(i))[0];
   let inner = xml.slice(i + open.length, j);
+  if (o.type) { inner = inner.replace(/<w:type\b[^>]*\/>/, ''); inner = /<w:pgSz\b/.test(inner) ? inner.replace(/<w:pgSz\b/, `<w:type w:val="${o.type}"/><w:pgSz`) : inner + `<w:type w:val="${o.type}"/>`; }
   const sz = /<w:pgSz\b[^>]*\/>/.exec(inner)?.[0] || '', mar = /<w:pgMar\b[^>]*\/>/.exec(inner)?.[0] || '';
   let w = attr(sz, 'w') || 12240, h = attr(sz, 'h') || 15840; const landscape = /w:orient="landscape"/.test(sz);
   if (landscape && w > h) [w, h] = [h, w]; // keep w the short side while deciding

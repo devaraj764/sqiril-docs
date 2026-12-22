@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { input, output } from '../sdk/index.js';
 import { makeDocx } from '../office/office.js';
-import { model, notesOf, paragraphs } from '../office/docx.js';
+import { model, notesOf, paragraphs, suggestions } from '../office/docx.js';
 import { unzip } from '../office/extract.js';
 import { toMarkdown } from '../office/markdown.js';
+import { toPdf } from '../office/pdf.js';
 
 const DOCX = /\.docx$/i;
 const prop = { type: 'string', description: 'The full path of the .docx file.' };
@@ -142,15 +143,26 @@ export default [
     },
   },
   {
+    name: 'doc_suggestions', readOnly: true,
+    description: 'The suggestions (tracked changes) waiting in a Word document: id, who made it, what kind (insertion, deletion, new paragraph, deleted paragraph), the words, and the paragraph number. Settle them with doc_apply accept or reject.',
+    inputSchema: { type: 'object', properties: { path: prop }, required: ['path'] },
+    run: async ({ path: p }) => {
+      const f = input(p, DOCX, 'Word (.docx) file'), list = suggestions(fs.readFileSync(f));
+      if (!list.length) return `${path.basename(f)} has no suggestions waiting.`;
+      return `${path.basename(f)}: ${list.length} suggestion${list.length === 1 ? '' : 's'}\n` + list.slice(0, 200).map((x) => `[${x.id}] ${x.kind} by ${x.author || 'someone'}${x.date ? ` on ${x.date.slice(0, 10)}` : ''}, paragraph ${x.paragraph}${x.text ? `: ${JSON.stringify(x.text.length > 120 ? `${x.text.slice(0, 120)}…` : x.text)}` : ''}`).join('\n');
+    },
+  },
+  {
     name: 'doc_export', destructive: true,
-    description: 'Save a Word document as Markdown text (headings, bullets, numbers, bold, italic, tables as pipe tables; pictures are marked, not exported). The .docx is not changed. It never replaces a file unless overwrite is true. For a PDF, use the Files app or a converter.',
-    inputSchema: { type: 'object', properties: { path: prop, to: { type: 'string', description: 'The full path of the new .md file (default: next to the document).' }, overwrite: { type: 'boolean' } }, required: ['path'] },
-    run: async ({ path: p, to, overwrite }) => {
-      const f = input(p, DOCX, 'Word (.docx) file');
-      const target = output({ from: f, to, ext: '.md', suffix: 'export', overwrite: overwrite === true, kind: /\.md$/i, what: 'Markdown (.md) file' });
-      const md = toMarkdown(model(fs.readFileSync(f), { format: true }).paragraphs);
-      fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, md);
-      return `Saved ${path.basename(target)} (${(md.match(/\S+/g) || []).length} words) in ${path.dirname(target)}.`;
+    description: 'Save a Word document as Markdown text (format "markdown", the default: headings, bullets, numbers, bold, italic, tables as pipe tables) or as a simple PDF (format "pdf": the text, headings, bullets, bold, italic and tables on pages the size the document says; no pictures, colours or fonts, and letters outside Western European ones become "?"). Pictures are marked, not exported. The .docx is not changed. It never replaces a file unless overwrite is true.',
+    inputSchema: { type: 'object', properties: { path: prop, format: { type: 'string', description: 'markdown (default) or pdf.' }, to: { type: 'string', description: 'The full path of the new file (default: next to the document).' }, overwrite: { type: 'boolean' } }, required: ['path'] },
+    run: async ({ path: p, format = 'markdown', to, overwrite }) => {
+      const kind = String(format).toLowerCase(); if (!['markdown', 'md', 'pdf'].includes(kind)) throw new Error('format must be markdown or pdf.');
+      const pdf = kind === 'pdf', f = input(p, DOCX, 'Word (.docx) file');
+      const target = output({ from: f, to, ext: pdf ? '.pdf' : '.md', suffix: 'export', overwrite: overwrite === true, kind: pdf ? /\.pdf$/i : /\.md$/i, what: pdf ? 'PDF file' : 'Markdown (.md) file' });
+      const m = model(fs.readFileSync(f), { format: true }), data = pdf ? toPdf(m, { title: path.basename(f, path.extname(f)) }) : toMarkdown(m.paragraphs);
+      fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, data);
+      return `Saved ${path.basename(target)} in ${path.dirname(target)}.`;
     },
   },
 ];

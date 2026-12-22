@@ -41,11 +41,11 @@ it can first *look* at the document through a named accessor, without a terminal
 | Pictures | insert, size, alt text, delete | have |
 | Footnotes, comments | add, edit text, delete | have |
 | Page | size, margins, orientation; header, footer, page numbers; page break; horizontal line | have |
-| Columns, section break | `page` with `columns` 1 to 4 (whole document; a section break is next) | have |
+| Columns, section break | `page` with `columns` 1 to 4 (whole document) and `sectionbreak` (continuous or next page, with columns for what follows) | have |
 | Document properties | `props`: title, author, subject | have |
 | New document | `doc_create` from markdown in an allowed folder | now |
-| Suggestions / tracked changes | | next |
-| Export (PDF, Markdown) | `doc_export` to Markdown (PDF is next) | have |
+| Suggestions / tracked changes | `suggest: true` on `doc_apply` (set, replace, insert, delete become tracked changes), `doc_suggestions`, `accept` and `reject` | have |
+| Export (PDF, Markdown) | `doc_export` to Markdown or a simple PDF (text, headings, lists, tables; no pictures) | have |
 | Drawings, equations, macros, mail merge | | no |
 
 ## Editor screen controls (what a person uses)

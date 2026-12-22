@@ -17,7 +17,8 @@ import { insertPicture, mediaOf, picsOf, removePicture, resizePicture, setAlt } 
 import { addRefs, readHeadFoot, writeHeadFoot } from './headfoot.js';
 import { addComment, addFootnote, marksOf, readNotes, removeComment, removeFootnote, setFootnote, stripMarks } from './notes.js';
 import { tablesOf } from './tableview.js';
-import { checkPage, setPage } from './page.js';
+import { TYPES, checkPage, setPage } from './page.js';
+import { resolveIn, suggestionsOf, trackedDelete, trackedParagraph, trackedText, tracker } from './track.js';
 import { addBookmark, bookmarkNames, nextBookmarkId, setProps, tocParagraphs, validName } from './extras.js';
 
 const PART = 'word/document.xml';
@@ -153,6 +154,9 @@ export function model(buf, { format = false } = {}) {
   return { paragraphs: ps.map((p) => describe(xml, p, sheet)), styles: ids, cut: ps.length >= MAX_PARAGRAPHS, ...(format ? { page: pageOf(xml), header: readHeadFoot(all, xml, 'header'), footer: readHeadFoot(all, xml, 'footer'), notes: readNotes(all), tables: tablesOf(xml, all['word/styles.xml']?.toString('utf8') || ''), boxes: (xml.match(/<wps:txbx\b/g) || xml.match(/<w:txbxContent\b/g) || []).length } : {}) };
 }
 
+/** The suggestions (tracked changes) in a document: [{ id, kind, author, date, text, paragraph }]. */
+export function suggestions(buf) { const { xml } = open(buf); return suggestionsOf(paragraphs(xml).map((p) => xml.slice(p.start, p.end))); }
+
 /** The footnotes and comments of a document: { footnotes: [{ id, text }], comments: [{ id, author, date, text }] }. */
 export function notesOf(buf) { return readNotes(open(buf).all); }
 
@@ -164,7 +168,7 @@ function pieces(text) {
 }
 
 /** The paragraph with its text set to `text`. Only the characters that differ are touched, in the run they are in, so bold, colours and the rest stay. */
-export function setText(px, text) {
+export function setText(px, text, track) {
   if (/\/>$/.test(px) && !/<\/w:p>$/.test(px)) px = `${px.replace(/\s*\/>$/, '>')}</w:p>`;
   const a = atoms(px), old = a.map((x) => x.text).join('');
   text = clean(text);
@@ -177,6 +181,7 @@ export function setText(px, text) {
   if (p > 0 && hi(old.charCodeAt(p - 1))) p--;
   if (s > 0 && lo(old.charCodeAt(old.length - s))) s--;
   const cut0 = p, cut1 = old.length - s, ins = text.slice(p, text.length - s);
+  if (track) return trackedText(px, cut0, cut1, ins, track) ?? px; // as a suggestion: the old words marked deleted, the new ones marked inserted
   // the text atom that takes the new text: the one just before the change (it has the formatting you were typing in), else the first
   const ts = a.filter((x) => x.kind === 't');
   const host = ins ? (ts.find((x) => x.from < cut0 && cut0 <= x.to) || ts.find((x) => x.from <= cut0 && cut0 < x.to) || ts[0]) : undefined;
@@ -231,8 +236,9 @@ const STYLES = { normal: null, title: 'Title', heading1: 'Heading1', heading2: '
  *   { op: 'style', paragraph, style }              make a paragraph a heading, a title or normal
  * Returns { buf, done: [text], notes: [text] }; buf is null when nothing changed.
  */
-export function edit(buf, edits) {
+export function edit(buf, edits, opts = {}) {
   const { all, names, xml } = open(buf);
+  const track = opts.suggest === true ? tracker(xml, opts.author || 'Copilot') : null; // with suggest: true, text changes are made as suggestions to accept or reject
   const ps = paragraphs(xml), done = [], notes = [];
   const sty = (id) => (all['word/styles.xml'] || Buffer.alloc(0)).toString('utf8').includes(`w:styleId="${id}"`);
   const px = ps.map((p) => xml.slice(p.start, p.end)), dead = new Set(), before = new Map(), after = new Map();
@@ -280,7 +286,7 @@ export function edit(buf, edits) {
       const n = at(e, 'paragraph'); if (n < 0) continue;
       if (typeof e.text !== 'string') { notes.push(`Paragraph ${n}: "text" must be text.`); continue; }
       if (typeof e.expect === 'string' && textOf(px[n]) !== e.expect) { notes.push(`Paragraph ${n} changed since you read it, so it was not edited.`); continue; }
-      const next = setText(px[n], e.text);
+      const next = setText(px[n], e.text, track);
       if (next !== px[n]) { px[n] = next; done.push(`paragraph ${n} text`); }
     } else if (e.op === 'replace') {
       const find = String(e.find ?? ''), rep = String(e.replace ?? '');
@@ -294,7 +300,7 @@ export function edit(buf, edits) {
           const i = (e.matchCase === false ? text.toLowerCase().indexOf(find.toLowerCase(), from) : text.indexOf(find, from));
           if (i < 0) break;
           const nextText = text.slice(0, i) + rep + text.slice(i + find.length);
-          px[n] = setText(px[n], nextText); text = nextText; from = i + rep.length; count++;
+          px[n] = setText(px[n], nextText, track); text = nextText; from = i + rep.length; count++;
           if (e.all === false) break;
         }
       }
@@ -304,7 +310,7 @@ export function edit(buf, edits) {
       const n = at(e, key); if (n < 0) continue;
       if (typeof e.text !== 'string') { notes.push('An insert needs the text of the new paragraph.'); continue; }
       let id; if (e.style !== undefined) { id = styleId(e.style); if (id === undefined) continue; }
-      const np = newParagraph(px[n], e.text, id);
+      let np = newParagraph(px[n], e.text, id); if (track) np = trackedParagraph(np, track);
       (key === 'after' ? after : before).set(n, [...((key === 'after' ? after : before).get(n) || []), np]);
       done.push(`new paragraph ${key} ${n}`);
     } else if (e.op === 'delete') {
@@ -312,6 +318,7 @@ export function edit(buf, edits) {
       if (ps[n].tbl) { notes.push(`Paragraph ${n} is in a table: set its text to "" instead.`); continue; }
       if (/<w:sectPr/.test(masked(px[n]))) { notes.push(`Paragraph ${n} holds a section break: set its text to "" instead.`); continue; }
       if (/<w:drawing|<w:pict/.test(masked(px[n])) && e.picture !== true) { notes.push(`Paragraph ${n} has a picture in it, so it was not deleted (to delete the picture too, send picture: true).`); continue; }
+      if (track) { const d = trackedDelete(px[n], track); if (d === null) continue; px[n] = d; done.push(`suggested deleting paragraph ${n}`); continue; }
       dead.add(n); done.push(`deleted paragraph ${n}`);
     } else if (e.op === 'style') {
       const n = at(e, 'paragraph'); if (n < 0) continue;
@@ -399,6 +406,24 @@ export function edit(buf, edits) {
     } else if (e.op === 'commentdelete') {
       if (!Number.isInteger(e.id) || !removeComment(ctx, e.id)) { notes.push(`There is no comment ${JSON.stringify(e.id)}.`); continue; }
       for (const p of ps) px[p.index] = stripMarks(px[p.index], 'cm', e.id); done.push(`comment ${e.id} deleted`);
+    } else if (e.op === 'sectionbreak') {
+      const n = at(e, 'after'); if (n < 0) continue;
+      if (ps[n].tbl) { notes.push(`Paragraph ${n} is in a table: put the section break after the table.`); continue; }
+      const type = e.type ?? 'nextPage';
+      if (!TYPES[type]) { notes.push('"type" must be nextPage, continuous, evenPage or oddPage.'); continue; }
+      if (e.columns !== undefined && !(Number.isInteger(e.columns) && e.columns >= 1 && e.columns <= 4)) { notes.push('"columns" must be 1, 2, 3 or 4.'); continue; }
+      if (px.some((x, i) => i > n && !dead.has(i) && /<w:sectPr\b/.test(masked(x)))) { notes.push('There is already a section break after that paragraph: add the new one after the last one.'); continue; }
+      if (/<w:sectPr\b/.test(masked(px[n]))) { notes.push(`Paragraph ${n} already ends a section.`); continue; }
+      const last = xml.lastIndexOf('<w:sectPr'), cur = last < 0 ? '<w:sectPr></w:sectPr>' : xml.slice(last, xml.indexOf('</w:sectPr>', last) + '</w:sectPr>'.length);
+      const brk = cur.replace(/<w:sectPr\b([^>]*)\/>/, '<w:sectPr$1></w:sectPr>');
+      let pp = /\/>$/.test(px[n]) && !/<\/w:p>$/.test(px[n]) ? `${px[n].replace(/\s*\/>$/, '>')}</w:p>` : px[n];
+      pp = /<w:pPr>/.test(pp) ? pp.replace(/(<w:pPrChange\b|<\/w:pPr>)/, `${brk}$1`) : pp.replace(/^(<w:p(?:\s[^>]*)?>)/, `$1<w:pPr>${brk}</w:pPr>`);
+      px[n] = pp; pageOps.push({ type, ...(e.columns ? { columns: e.columns } : {}) }); done.push(`${type === 'continuous' ? 'continuous section break' : 'section break'} after paragraph ${n}`);
+    } else if (e.op === 'accept' || e.op === 'reject') {
+      if (e.id === undefined && e.all !== true) { notes.push(`To ${e.op} suggestions give an id (from doc_suggestions) or all: true.`); continue; }
+      if (e.id !== undefined && !Number.isInteger(e.id)) { notes.push('"id" must be a whole number.'); continue; }
+      let n2 = 0; for (const p of ps) { if (dead.has(p.index)) continue; const r = resolveIn(px[p.index], e.op === 'accept', e.id); if (!r.changed) continue; px[p.index] = r.px; if (r.drop) dead.add(p.index); n2++; }
+      if (n2) done.push(`${e.op === 'accept' ? 'accepted' : 'rejected'} ${e.all === true ? 'every suggestion' : `suggestion ${e.id}`}`); else notes.push(e.all === true ? 'There are no suggestions.' : `There is no suggestion ${e.id}.`);
     } else if (e.op === 'bookmark') {
       const n = at(e, 'paragraph'); if (n < 0) continue;
       if (!validName(e.name)) { notes.push('A bookmark needs a name of letters, digits and underscores, starting with a letter, up to 40 characters.'); continue; }
@@ -429,8 +454,9 @@ export function edit(buf, edits) {
       const r = writeHeadFoot(ctx, all, xml, e.op, e.text, e.al);
       if (r.note) { notes.push(r.note); continue; }
       usedHF.add(e.op); if (r.ref) refs.push(r.ref); done.push(`${e.op} text`);
-    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use bookmark, toc, props, cellfmt, cellmerge, colwidth, set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, footnote, footnotetext, footnotedelete, comment, commentdelete, page, header, footer, tablerow, tablecol or tabledelete.`);
+    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use sectionbreak, accept, reject, bookmark, toc, props, cellfmt, cellmerge, colwidth, set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, footnote, footnotetext, footnotedelete, comment, commentdelete, page, header, footer, tablerow, tablecol or tabledelete.`);
   }
+  if (track) notes.push(...track.notes);
   if (!done.length) return { buf: null, done, notes };
   // put the document back together from the original pieces: what lies between the paragraphs is copied as it was
   let out = '', cursor = 0;
