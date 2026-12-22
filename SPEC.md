@@ -36,16 +36,16 @@ it can first *look* at the document through a named accessor, without a terminal
 | Links to a place in the document | `bookmark`, `link` with `anchor` | have |
 | Table of contents | `toc` (a real Word field, built from the headings, updated when Word opens it) | have |
 | Tables | insert, add or remove row or column, delete | have |
-| Table cells | `cellfmt`: shading and vertical align of a cell, row, column or table (bold header row: next) | have |
-| Merge cells, column widths | | next |
+| Table cells | `cellfmt`: shading and vertical align of a cell, row, column or table and a bold repeating header row | have |
+| Merge cells, column widths | `cellmerge` (cells to the right become one), `colwidth` | have |
 | Pictures | insert, size, alt text, delete | have |
 | Footnotes, comments | add, edit text, delete | have |
 | Page | size, margins, orientation; header, footer, page numbers; page break; horizontal line | have |
-| Columns, section break | | next |
+| Columns, section break | `page` with `columns` 1 to 4 (whole document; a section break is next) | have |
 | Document properties | `props`: title, author, subject | have |
 | New document | `doc_create` from markdown in an allowed folder | now |
 | Suggestions / tracked changes | | next |
-| Export (PDF, Markdown) | | next |
+| Export (PDF, Markdown) | `doc_export` to Markdown (PDF is next) | have |
 | Drawings, equations, macros, mail merge | | no |
 
 ## Editor screen controls (what a person uses)

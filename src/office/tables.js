@@ -2,7 +2,7 @@
 // than inside one, so they are done on their own, one change to a call. A table with merged cells or another table inside it is left alone, because
 // adding a column to it correctly needs the merges worked out; that is said, not guessed at.
 
-import { formatCell } from './extras.js';
+import { formatCell, headerRow, mergeCells, setColWidth } from './extras.js';
 const TBL = /<w:tbl(?:\s[^>]*)?>|<\/w:tbl>/g;
 const masked = (xml) => xml.replace(/<w:txbxContent>[\s\S]*?<\/w:txbxContent>/g, (m) => ' '.repeat(m.length));
 
@@ -41,12 +41,14 @@ export function changeTable(xml, at, e, notes) {
   if (!t) { notes.push('That paragraph is not in a table.'); return null; }
   const tbl = xml.slice(t.start, t.end);
   if (e.op === 'cellfmt') return formatCellOp(xml, t, tbl, at, e, notes);
+  if (e.op === 'cellmerge') return mergeOp(xml, t, tbl, at, e, notes);
   if (e.op !== 'tabledelete') {
     if ((tbl.match(/<w:tbl[\s>]/g) || []).length > 1) { notes.push('This table has another table inside it, so a row or column cannot be added or removed here.'); return null; }
     if (/<w:gridSpan\b|<w:vMerge\b|<w:hMerge\b/.test(tbl)) { notes.push('This table has merged cells, so a row or column cannot be added or removed here.'); return null; }
   }
   const drop = () => { let out = xml.slice(0, t.start) + xml.slice(t.end); if (/<w:body>\s*(<w:sectPr|<\/w:body>)/.test(out)) out = out.replace('<w:body>', '<w:body><w:p/>'); return out; };
   if (e.op === 'tabledelete') return drop();
+  if (e.op === 'colwidth') return widthOp(xml, t, tbl, at, e, notes);
   const rows = rowsOf(tbl), where = e.where, rel = at - t.start;
   const r = rows.findIndex((x) => rel >= x.start && rel < x.end); if (r < 0) { notes.push('That paragraph is not in a table row.'); return null; }
   const cells = cellsOf(rows[r].xml), c = cells.findIndex((x) => rel - rows[r].start >= x.start && rel - rows[r].start < x.end);
@@ -77,7 +79,8 @@ function formatCellOp(xml, t, tbl, at, e, notes) {
   const o = {};
   if ('shade' in e) { if (e.shade !== null && !/^#[0-9a-f]{6}$/i.test(String(e.shade))) { notes.push('"shade" must be a colour like "#d9e2f3", or null for none.'); return null; } o.shade = e.shade; }
   if ('valign' in e) { if (e.valign !== null && !['top', 'center', 'bottom'].includes(e.valign)) { notes.push('"valign" must be top, center or bottom.'); return null; } o.valign = e.valign; }
-  if (!Object.keys(o).length) { notes.push('A cell change needs "shade" and/or "valign".'); return null; }
+  if (e.header !== undefined && typeof e.header !== 'boolean') { notes.push('"header" must be true or false.'); return null; }
+  if (!Object.keys(o).length && e.header === undefined) { notes.push('A cell change needs "shade", "valign" and/or "header".'); return null; }
   const scope = e.scope ?? 'cell';
   if (!['cell', 'row', 'column', 'table'].includes(scope)) { notes.push('"scope" must be cell, row, column or table.'); return null; }
   const rows = rowsOf(tbl), rel = at - t.start, r = rows.findIndex((x) => rel >= x.start && rel < x.end);
@@ -85,6 +88,7 @@ function formatCellOp(xml, t, tbl, at, e, notes) {
   const c = cellsOf(rows[r].xml).findIndex((x) => rel - rows[r].start >= x.start && rel - rows[r].start < x.end);
   if (c < 0) { notes.push('That paragraph is not in a table cell.'); return null; }
   let out = tbl;
+  if (e.header !== undefined) { out = out.slice(0, rows[r].start) + headerRow(rows[r].xml, e.header) + out.slice(rows[r].end); if (!Object.keys(o).length) return xml.slice(0, t.start) + out + xml.slice(t.end); return formatCellOp(xml.slice(0, t.start) + out + xml.slice(t.end), { start: t.start, end: t.start + out.length }, out, at, { ...e, header: undefined }, notes); }
   for (let i = rows.length - 1; i >= 0; i--) {
     if ((scope === 'row' && i !== r) || (scope === 'cell' && i !== r)) continue;
     const cs = cellsOf(rows[i].xml); let row = rows[i].xml;
@@ -94,5 +98,37 @@ function formatCellOp(xml, t, tbl, at, e, notes) {
     }
     out = out.slice(0, rows[i].start) + row + out.slice(rows[i].end);
   }
+  return xml.slice(0, t.start) + out + xml.slice(t.end);
+}
+
+const rowAndCell = (tbl, t, at, notes) => {
+  const rows = rowsOf(tbl), rel = at - t.start, r = rows.findIndex((x) => rel >= x.start && rel < x.end);
+  if (r < 0) { notes.push('That paragraph is not in a table row.'); return null; }
+  const cells = cellsOf(rows[r].xml), c = cells.findIndex((x) => rel - rows[r].start >= x.start && rel - rows[r].start < x.end);
+  if (c < 0) { notes.push('That paragraph is not in a table cell.'); return null; }
+  return { rows, r, cells, c };
+};
+
+/** { op: 'cellmerge', paragraph, count }: this cell and the count - 1 cells to its right become one cell. */
+function mergeOp(xml, t, tbl, at, e, notes) {
+  if ((tbl.match(/<w:tbl[\s>]/g) || []).length > 1) { notes.push('This table has another table inside it, so cells cannot be merged here.'); return null; }
+  const count = e.count === undefined ? 2 : e.count;
+  if (!Number.isInteger(count) || count < 2 || count > 20) { notes.push('"count" must be a whole number from 2 up: how many cells become one.'); return null; }
+  const at2 = rowAndCell(tbl, t, at, notes); if (!at2) return null;
+  const { rows, r, cells, c } = at2;
+  if (/<w:vMerge\b|<w:hMerge\b/.test(tbl) || /<w:gridSpan\b/.test(rows[r].xml)) { notes.push('This row already has merged cells, so more cannot be merged here.'); return null; }
+  if (c + count > cells.length) { notes.push(`Only ${cells.length - c} cell${cells.length - c === 1 ? '' : 's'} from there to the end of the row: "count" is too big.`); return null; }
+  const merged = mergeCells(cells.slice(c, c + count).map((x) => x.xml));
+  const row = rows[r].xml.slice(0, cells[c].start) + merged + rows[r].xml.slice(cells[c + count - 1].end);
+  return xml.slice(0, t.start) + tbl.slice(0, rows[r].start) + row + tbl.slice(rows[r].end) + xml.slice(t.end);
+}
+
+/** { op: 'colwidth', paragraph, width }: the width in points of the column that cell is in. */
+function widthOp(xml, t, tbl, at, e, notes) {
+  if (!Number.isFinite(e.width) || e.width < 18 || e.width > 1440) { notes.push('"width" must be a number of points, from 18 to 1440.'); return null; }
+  const a = rowAndCell(tbl, t, at, notes); if (!a) return null;
+  const { c, cells } = a;
+  const out = setColWidth(tbl, c, Math.round(e.width * 20), cells.length, rowsOf, cellsOf);
+  if (out === null) { notes.push('The rows of this table do not all have the same number of cells, so a column cannot be resized here.'); return null; }
   return xml.slice(0, t.start) + out + xml.slice(t.end);
 }

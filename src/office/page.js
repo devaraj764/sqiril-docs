@@ -13,7 +13,8 @@ export function checkPage(e) {
     else if (e.margins && typeof e.margins === 'object' && ['top', 'right', 'bottom', 'left'].every((k) => e.margins[k] === undefined || (Number.isFinite(e.margins[k]) && e.margins[k] >= 0 && e.margins[k] <= 288))) o.margins = Object.fromEntries(Object.entries(e.margins).filter(([k]) => ['top', 'right', 'bottom', 'left'].includes(k)).map(([k, v]) => [k, Math.round(v * 20)]));
     else notes.push('"margins" must be narrow, normal, wide, or { top, right, bottom, left } in points (0 to 288).');
   }
-  if (!Object.keys(o).length && !notes.length) notes.push('A page change needs size, orientation or margins.');
+  if (e.columns !== undefined) { if (Number.isInteger(e.columns) && e.columns >= 1 && e.columns <= 4) o.columns = e.columns; else notes.push('"columns" must be 1, 2, 3 or 4.'); }
+  if (!Object.keys(o).length && !notes.length) notes.push('A page change needs size, orientation, margins or columns.');
   return [o, notes];
 }
 
@@ -34,5 +35,6 @@ export function setPage(xml, o) {
   // pgSz and pgMar come after the header and footer references and before the columns, as the schema orders them
   inner = sz ? inner.replace(sz, newSz) : inner.replace(/((?:<w:(?:header|footer)Reference\b[^>]*\/>)*)/, `$1${newSz}`);
   inner = mar ? inner.replace(mar, newMar) : inner.replace(newSz, newSz + newMar);
+  if (o.columns) { const cols = `<w:cols w:num="${o.columns}" w:space="720"/>`; inner = /<w:cols\b[^>]*\/>|<w:cols\b[\s\S]*?<\/w:cols>/.test(inner) ? inner.replace(/<w:cols\b[^>]*\/>|<w:cols\b[\s\S]*?<\/w:cols>/, cols) : inner.replace(newMar, newMar + cols); }
   return xml.slice(0, i + open.length) + inner + xml.slice(j);
 }

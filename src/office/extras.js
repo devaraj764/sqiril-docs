@@ -1,6 +1,6 @@
 // Four smaller changes the Copilot needs: bookmarks (a name for a place, so a link can go to it), a table of contents, the look of a table cell, and
 // the document's properties (title, author). Each is applied to the XML of one paragraph, one cell or one part; the rest of the file is left as it was.
-import { esc } from './rich.js';
+import { esc, formatText } from './rich.js';
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
 export const validName = (n) => typeof n === 'string' && NAME.test(n);
@@ -56,4 +56,40 @@ export function setProps(xml, o) {
     if (o[k]) out = out.replace('</cp:coreProperties>', `<${tag}>${esc(o[k])}</${tag}></cp:coreProperties>`);
   }
   return out;
+}
+
+/** A table row with its text bold and marked as the header row (repeated at the top of each page), or back to ordinary. */
+export function headerRow(row, on) {
+  let out = row.replace(/<w:p\b[^>]*?(?:\/>|>[\s\S]*?<\/w:p>)/g, (px) => formatText(px, undefined, undefined, { b: on ? true : null }));
+  out = out.replace(/<w:tblHeader\b[^>]*\/>/g, '');
+  if (on) out = /<w:trPr>/.test(out) ? out.replace('<w:trPr>', '<w:trPr><w:tblHeader/>') : out.replace(/^(<w:tr(?:\s[^>]*)?>(?:<w:tblPrEx>[\s\S]*?<\/w:tblPrEx>)?)/, '$1<w:trPr><w:tblHeader/></w:trPr>');
+  return out.replace('<w:trPr></w:trPr>', '');
+}
+
+const widthOf = (cell) => Number(/<w:tcW\b[^>]*\sw:w="(\d+)"/.exec(cell)?.[1] || 0);
+/** Cells joined into one that spans them: the first one's look, the widths added, every paragraph that has something in it. */
+export function mergeCells(cells) {
+  const open = /^<w:tc(?:\s[^>]*)?>/.exec(cells[0])[0], total = cells.reduce((a, x) => a + widthOf(x), 0);
+  let pr = /<w:tcPr>[\s\S]*?<\/w:tcPr>/.exec(cells[0])?.[0] || '<w:tcPr></w:tcPr>';
+  pr = pr.replace(/<w:gridSpan\b[^>]*\/>/, '');
+  const span = `<w:gridSpan w:val="${cells.length}"/>`;
+  if (total) pr = /<w:tcW\b[^>]*\/>/.test(pr) ? pr.replace(/<w:tcW\b[^>]*\/>/, `<w:tcW w:w="${total}" w:type="dxa"/>${span}`) : pr.replace('<w:tcPr>', `<w:tcPr><w:tcW w:w="${total}" w:type="dxa"/>${span}`);
+  else pr = pr.replace('<w:tcPr>', `<w:tcPr>${span}`);
+  const paras = cells.flatMap((x) => [...x.matchAll(/<w:p\b[^>]*?(?:\/>|>[\s\S]*?<\/w:p>)/g)].map((m) => m[0]));
+  const full = paras.filter((p) => /<w:t[\s>]/.test(p) || /<w:drawing\b/.test(p));
+  return `${open}${pr}${(full.length ? full : [paras[0] || '<w:p/>']).join('')}</w:tc>`;
+}
+
+/** The table XML with column c made `tw` twips wide (the grid and every row's cell). null if the rows do not match the grid. */
+export function setColWidth(tbl, c, tw, ncells, rowsOf, cellsOf) {
+  let out = tbl;
+  for (const row of rowsOf(tbl).reverse()) {
+    const cs = cellsOf(row.xml); if (cs.length !== ncells) return null;
+    const x = cs[c].xml, nx = /<w:tcW\b[^>]*\/>/.test(x) ? x.replace(/<w:tcW\b[^>]*\/>/, `<w:tcW w:w="${tw}" w:type="dxa"/>`) : /<w:tcPr>/.test(x) ? x.replace('<w:tcPr>', `<w:tcPr><w:tcW w:w="${tw}" w:type="dxa"/>`) : x.replace(/^(<w:tc(?:\s[^>]*)?>)/, `$1<w:tcPr><w:tcW w:w="${tw}" w:type="dxa"/></w:tcPr>`);
+    out = out.slice(0, row.start) + row.xml.slice(0, cs[c].start) + nx + row.xml.slice(cs[c].end) + out.slice(row.end);
+  }
+  const grid = /<w:tblGrid>([\s\S]*?)<\/w:tblGrid>/.exec(out);
+  if (grid) { const gc = [...grid[1].matchAll(/<w:gridCol\b[^>]*\/>/g)].map((m) => m[0]); if (gc.length === ncells) { gc[c] = `<w:gridCol w:w="${tw}"/>`; out = out.replace(grid[0], `<w:tblGrid>${gc.join('')}</w:tblGrid>`); } }
+  // a table that was told to fill the page would stretch the column back: fixed widths now
+  return out.replace(/<w:tblW\b[^>]*\/>/, '<w:tblW w:w="0" w:type="auto"/>');
 }

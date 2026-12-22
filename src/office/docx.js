@@ -255,12 +255,12 @@ export function edit(buf, edits) {
   const marks = bookmarkNames(xml); let markId = nextBookmarkId(xml); // bookmarks that are there, and the ones this call adds
   const usedHF = new Set(), refs = [], pageOps = []; // header and footer edits: one of each per call; new parts need a reference in the last section
   // a row, a column or a whole table changes the XML between paragraphs, so it is done on its own (the numbers in one call mean the paragraphs as they were)
-  const whole = list.find((e) => e && ['tablerow', 'tablecol', 'tabledelete', 'cellfmt'].includes(e.op));
+  const whole = list.find((e) => e && ['tablerow', 'tablecol', 'tabledelete', 'cellfmt', 'cellmerge', 'colwidth'].includes(e.op));
   if (whole) {
     if (list.length > 1) return { buf: null, done, notes: ['A row, column or table change has to be sent on its own, in a call with nothing else, so the paragraph numbers stay right.'] };
     const n = at(whole, 'paragraph'); if (n < 0) return { buf: null, done, notes };
     const next = changeTable(xml, ps[n].start, whole, notes); if (next === null) return { buf: null, done, notes };
-    all[PART] = Buffer.from(next, 'utf8'); done.push(whole.op === 'tabledelete' ? 'deleted a table' : whole.op === 'cellfmt' ? 'table cell look' : `${whole.op === 'tablerow' ? 'row' : 'column'} ${whole.where}`);
+    all[PART] = Buffer.from(next, 'utf8'); done.push(whole.op === 'tabledelete' ? 'deleted a table' : ['cellfmt', 'cellmerge', 'colwidth'].includes(whole.op) ? { cellfmt: 'table cell look', cellmerge: 'merged cells', colwidth: 'column width' }[whole.op] : `${whole.op === 'tablerow' ? 'row' : 'column'} ${whole.where}`);
     return { buf: zip(names.map((n2) => ({ name: n2, data: all[n2] }))), done, notes };
   }
   /** The characters an edit means: from..to, or each place the text `find` is in the paragraph (a list of [from, to]); null with a note when it is wrong. */
@@ -429,7 +429,7 @@ export function edit(buf, edits) {
       const r = writeHeadFoot(ctx, all, xml, e.op, e.text, e.al);
       if (r.note) { notes.push(r.note); continue; }
       usedHF.add(e.op); if (r.ref) refs.push(r.ref); done.push(`${e.op} text`);
-    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use bookmark, toc, props, cellfmt, set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, footnote, footnotetext, footnotedelete, comment, commentdelete, page, header, footer, tablerow, tablecol or tabledelete.`);
+    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use bookmark, toc, props, cellfmt, cellmerge, colwidth, set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, footnote, footnotetext, footnotedelete, comment, commentdelete, page, header, footer, tablerow, tablecol or tabledelete.`);
   }
   if (!done.length) return { buf: null, done, notes };
   // put the document back together from the original pieces: what lies between the paragraphs is copied as it was

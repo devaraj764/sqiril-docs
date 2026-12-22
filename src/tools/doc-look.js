@@ -6,6 +6,7 @@ import { input, output } from '../sdk/index.js';
 import { makeDocx } from '../office/office.js';
 import { model, notesOf, paragraphs } from '../office/docx.js';
 import { unzip } from '../office/extract.js';
+import { toMarkdown } from '../office/markdown.js';
 
 const DOCX = /\.docx$/i;
 const prop = { type: 'string', description: 'The full path of the .docx file.' };
@@ -138,6 +139,18 @@ export default [
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, makeDocx(text));
       return `Made ${path.basename(target)} (${(text.match(/\S+/g) || []).length} words) in ${path.dirname(target)}.`;
+    },
+  },
+  {
+    name: 'doc_export', destructive: true,
+    description: 'Save a Word document as Markdown text (headings, bullets, numbers, bold, italic, tables as pipe tables; pictures are marked, not exported). The .docx is not changed. It never replaces a file unless overwrite is true. For a PDF, use the Files app or a converter.',
+    inputSchema: { type: 'object', properties: { path: prop, to: { type: 'string', description: 'The full path of the new .md file (default: next to the document).' }, overwrite: { type: 'boolean' } }, required: ['path'] },
+    run: async ({ path: p, to, overwrite }) => {
+      const f = input(p, DOCX, 'Word (.docx) file');
+      const target = output({ from: f, to, ext: '.md', suffix: 'export', overwrite: overwrite === true, kind: /\.md$/i, what: 'Markdown (.md) file' });
+      const md = toMarkdown(model(fs.readFileSync(f), { format: true }).paragraphs);
+      fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, md);
+      return `Saved ${path.basename(target)} (${(md.match(/\S+/g) || []).length} words) in ${path.dirname(target)}.`;
     },
   },
 ];

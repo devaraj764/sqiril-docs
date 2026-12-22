@@ -118,6 +118,11 @@
       "name": "doc_create",
       "does": "Make a new Word document from simple markdown in a folder you may change; never replaces a file unless asked",
       "changes": true
+    },
+    {
+      "name": "doc_export",
+      "does": "Save a Word document as a Markdown file next to it (or where you say); the Word file is not changed",
+      "changes": true
     }
   ]
 }
