@@ -18,6 +18,7 @@ import { addRefs, readHeadFoot, writeHeadFoot } from './headfoot.js';
 import { addComment, addFootnote, marksOf, readNotes, removeComment, removeFootnote, setFootnote, stripMarks } from './notes.js';
 import { tablesOf } from './tableview.js';
 import { checkPage, setPage } from './page.js';
+import { addBookmark, bookmarkNames, nextBookmarkId, setProps, tocParagraphs, validName } from './extras.js';
 
 const PART = 'word/document.xml';
 const MAX_PARAGRAPHS = 20000;
@@ -251,14 +252,15 @@ export function edit(buf, edits) {
   const textOf = (s) => atoms(s).map((x) => x.text).join('');
   const ctx = { get: (n) => all[n]?.toString('utf8'), set: (n, v) => { if (!(n in all)) names.push(n); all[n] = Buffer.from(v, 'utf8'); }, put: (n, b) => { if (!(n in all)) names.push(n); all[n] = b; }, names: () => names, needR: false };
   const list = Array.isArray(edits) ? edits : [];
+  const marks = bookmarkNames(xml); let markId = nextBookmarkId(xml); // bookmarks that are there, and the ones this call adds
   const usedHF = new Set(), refs = [], pageOps = []; // header and footer edits: one of each per call; new parts need a reference in the last section
   // a row, a column or a whole table changes the XML between paragraphs, so it is done on its own (the numbers in one call mean the paragraphs as they were)
-  const whole = list.find((e) => e && ['tablerow', 'tablecol', 'tabledelete'].includes(e.op));
+  const whole = list.find((e) => e && ['tablerow', 'tablecol', 'tabledelete', 'cellfmt'].includes(e.op));
   if (whole) {
     if (list.length > 1) return { buf: null, done, notes: ['A row, column or table change has to be sent on its own, in a call with nothing else, so the paragraph numbers stay right.'] };
     const n = at(whole, 'paragraph'); if (n < 0) return { buf: null, done, notes };
     const next = changeTable(xml, ps[n].start, whole, notes); if (next === null) return { buf: null, done, notes };
-    all[PART] = Buffer.from(next, 'utf8'); done.push(whole.op === 'tabledelete' ? 'deleted a table' : `${whole.op === 'tablerow' ? 'row' : 'column'} ${whole.where}`);
+    all[PART] = Buffer.from(next, 'utf8'); done.push(whole.op === 'tabledelete' ? 'deleted a table' : whole.op === 'cellfmt' ? 'table cell look' : `${whole.op === 'tablerow' ? 'row' : 'column'} ${whole.where}`);
     return { buf: zip(names.map((n2) => ({ name: n2, data: all[n2] }))), done, notes };
   }
   /** The characters an edit means: from..to, or each place the text `find` is in the paragraph (a list of [from, to]); null with a note when it is wrong. */
@@ -335,8 +337,10 @@ export function edit(buf, edits) {
     } else if (e.op === 'link') {
       const n = at(e, 'paragraph'); if (n < 0) continue;
       const sp = spans(e, n); if (!sp) continue;
-      let next = px[n]; for (const [a, b] of sp.slice().reverse()) { next = setLink(next, a, b, e.url, ctx, notes); if (next === null) break; }
-      if (next !== null && next !== px[n]) { px[n] = next; done.push(`paragraph ${n} ${e.url ? 'link' : 'link removed'}`); }
+      let url = e.url;
+      if (typeof e.anchor === 'string') { if (!marks.has(e.anchor)) { notes.push(`There is no bookmark ${JSON.stringify(e.anchor)}: add it first with a bookmark edit.`); continue; } url = `#${e.anchor}`; }
+      let next = px[n]; for (const [a, b] of sp.slice().reverse()) { next = setLink(next, a, b, url, ctx, notes); if (next === null) break; }
+      if (next !== null && next !== px[n]) { px[n] = next; done.push(`paragraph ${n} ${url ? 'link' : 'link removed'}`); }
     } else if (e.op === 'pagebreak' || e.op === 'hr' || e.op === 'table') {
       const key = Number.isInteger(e.after) ? 'after' : 'before', n = at(e, key); if (n < 0) continue;
       if (ps[n].tbl) { notes.push(`Paragraph ${n} is in a table: a ${e.op} goes between paragraphs, not inside a cell.`); continue; }
@@ -395,6 +399,26 @@ export function edit(buf, edits) {
     } else if (e.op === 'commentdelete') {
       if (!Number.isInteger(e.id) || !removeComment(ctx, e.id)) { notes.push(`There is no comment ${JSON.stringify(e.id)}.`); continue; }
       for (const p of ps) px[p.index] = stripMarks(px[p.index], 'cm', e.id); done.push(`comment ${e.id} deleted`);
+    } else if (e.op === 'bookmark') {
+      const n = at(e, 'paragraph'); if (n < 0) continue;
+      if (!validName(e.name)) { notes.push('A bookmark needs a name of letters, digits and underscores, starting with a letter, up to 40 characters.'); continue; }
+      if (marks.has(e.name)) { notes.push(`There is already a bookmark ${JSON.stringify(e.name)}.`); continue; }
+      px[n] = addBookmark(px[n], e.name, markId++); marks.add(e.name); done.push(`paragraph ${n} bookmark ${e.name}`);
+    } else if (e.op === 'toc') {
+      const key = Number.isInteger(e.after) ? 'after' : 'before';
+      const n = at(e, key); if (n < 0) continue;
+      const levels = e.levels === undefined ? 3 : e.levels;
+      if (!Number.isInteger(levels) || levels < 1 || levels > 6) { notes.push('"levels" must be a whole number from 1 to 6.'); continue; }
+      const kinds = model(buf).paragraphs, heads = [];
+      kinds.forEach((p, i) => { const h = /^h([1-6])$/.exec(p.k); if (h && !dead.has(i) && p.text.trim()) heads.push({ i, level: Number(h[1]), text: p.text.trim() }); });
+      for (const h of heads.filter((x) => x.level <= levels)) { h.mark = `_Toc${100000 + h.i}`; if (!marks.has(h.mark)) { px[h.i] = addBookmark(px[h.i], h.mark, markId++); marks.add(h.mark); } }
+      const made = tocParagraphs(heads, { levels, title: typeof e.title === 'string' ? e.title : 'Contents', styles: new Set([...(all['word/styles.xml'] || Buffer.alloc(0)).toString('utf8').matchAll(/w:styleId="(TOC\d)"/g)].map((m) => m[1])) });
+      (key === 'after' ? after : before).set(n, [...((key === 'after' ? after : before).get(n) || []), ...made]);
+      done.push(`table of contents ${key} ${n}`);
+    } else if (e.op === 'props') {
+      const o = {}; for (const k of ['title', 'subject', 'author', 'keywords', 'description']) if (typeof e[k] === 'string') o[k] = e[k];
+      if (!Object.keys(o).length) { notes.push('Document properties need title, subject, author, keywords or description.'); continue; }
+      ctx.set('docProps/core.xml', setProps(ctx.get('docProps/core.xml'), o)); done.push('document properties');
     } else if (e.op === 'page') {
       const [o, bad] = checkPage(e); notes.push(...bad); if (bad.length || !Object.keys(o).length) continue;
       pageOps.push(o); done.push('page setup');
@@ -405,7 +429,7 @@ export function edit(buf, edits) {
       const r = writeHeadFoot(ctx, all, xml, e.op, e.text, e.al);
       if (r.note) { notes.push(r.note); continue; }
       usedHF.add(e.op); if (r.ref) refs.push(r.ref); done.push(`${e.op} text`);
-    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, footnote, footnotetext, footnotedelete, comment, commentdelete, page, header, footer, tablerow, tablecol or tabledelete.`);
+    } else notes.push(`Unknown edit ${JSON.stringify(e.op)}: use bookmark, toc, props, cellfmt, set, replace, insert, delete, style, format, paragraph, list, link, pagebreak, hr, table, image, imagesize, imagealt, imagedelete, footnote, footnotetext, footnotedelete, comment, commentdelete, page, header, footer, tablerow, tablecol or tabledelete.`);
   }
   if (!done.length) return { buf: null, done, notes };
   // put the document back together from the original pieces: what lies between the paragraphs is copied as it was

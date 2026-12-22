@@ -2,6 +2,7 @@
 // than inside one, so they are done on their own, one change to a call. A table with merged cells or another table inside it is left alone, because
 // adding a column to it correctly needs the merges worked out; that is said, not guessed at.
 
+import { formatCell } from './extras.js';
 const TBL = /<w:tbl(?:\s[^>]*)?>|<\/w:tbl>/g;
 const masked = (xml) => xml.replace(/<w:txbxContent>[\s\S]*?<\/w:txbxContent>/g, (m) => ' '.repeat(m.length));
 
@@ -39,6 +40,7 @@ export function changeTable(xml, at, e, notes) {
   const t = tableAround(xml, at);
   if (!t) { notes.push('That paragraph is not in a table.'); return null; }
   const tbl = xml.slice(t.start, t.end);
+  if (e.op === 'cellfmt') return formatCellOp(xml, t, tbl, at, e, notes);
   if (e.op !== 'tabledelete') {
     if ((tbl.match(/<w:tbl[\s>]/g) || []).length > 1) { notes.push('This table has another table inside it, so a row or column cannot be added or removed here.'); return null; }
     if (/<w:gridSpan\b|<w:vMerge\b|<w:hMerge\b/.test(tbl)) { notes.push('This table has merged cells, so a row or column cannot be added or removed here.'); return null; }
@@ -68,4 +70,29 @@ export function changeTable(xml, at, e, notes) {
   const grid = /<w:tblGrid>([\s\S]*?)<\/w:tblGrid>/.exec(out);
   if (grid) { const gc = [...grid[1].matchAll(/<w:gridCol\b[^>]*\/>/g)].map((m) => m[0]); if (gc.length === cells.length) { if (where === 'delete') gc.splice(c, 1); else gc.splice(where === 'right' ? c + 1 : c, 0, gc[c]); out = out.replace(grid[0], `<w:tblGrid>${gc.join('')}</w:tblGrid>`); } }
   return put(out);
+}
+
+/** The look of cells: { op: 'cellfmt', paragraph, shade: "#RRGGBB" | null, valign: top | center | bottom, scope: cell (default) | row | column | table }. */
+function formatCellOp(xml, t, tbl, at, e, notes) {
+  const o = {};
+  if ('shade' in e) { if (e.shade !== null && !/^#[0-9a-f]{6}$/i.test(String(e.shade))) { notes.push('"shade" must be a colour like "#d9e2f3", or null for none.'); return null; } o.shade = e.shade; }
+  if ('valign' in e) { if (e.valign !== null && !['top', 'center', 'bottom'].includes(e.valign)) { notes.push('"valign" must be top, center or bottom.'); return null; } o.valign = e.valign; }
+  if (!Object.keys(o).length) { notes.push('A cell change needs "shade" and/or "valign".'); return null; }
+  const scope = e.scope ?? 'cell';
+  if (!['cell', 'row', 'column', 'table'].includes(scope)) { notes.push('"scope" must be cell, row, column or table.'); return null; }
+  const rows = rowsOf(tbl), rel = at - t.start, r = rows.findIndex((x) => rel >= x.start && rel < x.end);
+  if (r < 0) { notes.push('That paragraph is not in a table row.'); return null; }
+  const c = cellsOf(rows[r].xml).findIndex((x) => rel - rows[r].start >= x.start && rel - rows[r].start < x.end);
+  if (c < 0) { notes.push('That paragraph is not in a table cell.'); return null; }
+  let out = tbl;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if ((scope === 'row' && i !== r) || (scope === 'cell' && i !== r)) continue;
+    const cs = cellsOf(rows[i].xml); let row = rows[i].xml;
+    for (let j = cs.length - 1; j >= 0; j--) {
+      if ((scope === 'cell' || scope === 'column') && j !== c) continue;
+      row = row.slice(0, cs[j].start) + formatCell(cs[j].xml, o) + row.slice(cs[j].end);
+    }
+    out = out.slice(0, rows[i].start) + row + out.slice(rows[i].end);
+  }
+  return xml.slice(0, t.start) + out + xml.slice(t.end);
 }

@@ -33,16 +33,16 @@ it can first *look* at the document through a named accessor, without a terminal
 | Styles | Title, Heading 1-6, normal | have |
 | Lists | bullet, number, none, levels | have |
 | Links | web link | have |
-| Links to a place in the document | `bookmark`, `link` with `anchor` | now |
-| Table of contents | `toc` (a real Word field, built from the headings, updated when Word opens it) | now |
+| Links to a place in the document | `bookmark`, `link` with `anchor` | have |
+| Table of contents | `toc` (a real Word field, built from the headings, updated when Word opens it) | have |
 | Tables | insert, add or remove row or column, delete | have |
-| Table cells | `cellfmt`: shading, vertical align, bold header row | now |
+| Table cells | `cellfmt`: shading and vertical align of a cell, row, column or table (bold header row: next) | have |
 | Merge cells, column widths | | next |
 | Pictures | insert, size, alt text, delete | have |
 | Footnotes, comments | add, edit text, delete | have |
 | Page | size, margins, orientation; header, footer, page numbers; page break; horizontal line | have |
 | Columns, section break | | next |
-| Document properties | `props`: title, author, subject | now |
+| Document properties | `props`: title, author, subject | have |
 | New document | `doc_create` from markdown in an allowed folder | now |
 | Suggestions / tracked changes | | next |
 | Export (PDF, Markdown) | | next |

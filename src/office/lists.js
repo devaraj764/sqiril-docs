@@ -96,7 +96,8 @@ export function setLink(px, from, to, url, ctx, notes) {
   px = open(px);
   const len = textLength(px), a = Math.max(0, from ?? 0), b = Math.min(len, to ?? len);
   if (url === null || url === '') return unlink(px, a, b);
-  if (typeof url !== 'string' || !URL.test(url.trim())) { notes.push('A link must start with http://, https:// or mailto:.'); return null; }
+  const anchor = typeof url === 'string' && url.startsWith('#') ? url.slice(1) : null;
+  if (!anchor && (typeof url !== 'string' || !URL.test(url.trim()))) { notes.push('A link must start with http://, https:// or mailto:.'); return null; }
   if (b <= a) { notes.push('Select the words to make into a link.'); return null; }
   px = unlink(px, a, b);
   px = reshape(px, a, b, (rpr) => applyRun(rpr, { c: '#0563C1', u: true }));
@@ -104,6 +105,7 @@ export function setLink(px, from, to, url, ctx, notes) {
   if (!inside.length) { notes.push('Select the words to make into a link.'); return null; }
   const s = inside[0].start, e = inside[inside.length - 1].end, span = px.slice(s, e);
   for (const t of SPANNING) if ((span.match(new RegExp(`<w:${t}[\\s>]`, 'g')) || []).length !== (span.match(new RegExp(`</w:${t}>`, 'g')) || []).length) { notes.push('That selection cannot be made a link: it crosses a tracked change or a field.'); return null; }
+  if (anchor) return `${px.slice(0, s)}<w:hyperlink w:anchor="${esc(anchor)}" w:history="1">${span}</w:hyperlink>${px.slice(e)}`;
   const id = addRel(ctx, 'hyperlink', url.trim(), true); ctx.needR = true;
   return `${px.slice(0, s)}<w:hyperlink r:id="${id}" w:history="1">${span}</w:hyperlink>${px.slice(e)}`;
 }
